@@ -151,6 +151,7 @@ The two work together: `<KlyDataList Items="_view.Rows" ...>` shows a live view 
 | [Getting started](docs/getting-started.md) | Step-by-step first integration |
 | [Guides](docs/guides.md) | Task-oriented recipes |
 | [Concepts](docs/concepts.md) | How the library works, and why |
+| [API reference](docs/api-reference.md) | Every public type and member |
 | [Platforms](docs/platforms.md) | Render modes, .NET MAUI, NativeAOT, browsers |
 | [FAQ](docs/faq.md) | Troubleshooting and limitations |
 
