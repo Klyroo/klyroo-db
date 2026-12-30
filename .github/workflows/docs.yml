@@ -3,12 +3,12 @@ name: Docs
 # Publishes the documentation site at https://db.klyroo.xyz/ from README.md and docs/ (settings in docs/site.yml).
 # The build is in klyroo-stack (docs-site/), shared by every library: see its README.
 
-# By hand for now. Add the library to klyroo-stack (docs-site/Klyroo.Docs.Site/libraries.yml) and the DNS record first, then
-# publish on each push like the other repositories:
-#   push:
-#     branches: [main]
-#     paths: [docs/**, README.md]
 on:
+  push:
+    branches: [main]
+    paths:
+      - docs/**
+      - README.md
   workflow_dispatch:
 
 permissions:

@@ -3,9 +3,9 @@
 A client database for .NET apps: typed collections kept in sync with your API, live LINQ queries over them, writes that show at once, and an outbox that works offline, in Blazor, .NET MAUI or any .NET app.
 
 [![CI](https://github.com/klyroo/klyroo-db/actions/workflows/ci.yml/badge.svg)](https://github.com/klyroo/klyroo-db/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/klyroo/klyroo-db/blob/main/LICENSE) [![Discord](https://img.shields.io/badge/discord-join%20the%20community-5865F2?logo=discord&logoColor=white)](https://klyroo.xyz/discord/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/klyroo/klyroo-db/blob/main/LICENSE) [![Docs](https://img.shields.io/badge/docs-db.klyroo.xyz-2563eb)](https://db.klyroo.xyz/) [![Discord](https://img.shields.io/badge/discord-join%20the%20community-5865F2?logo=discord&logoColor=white)](https://klyroo.xyz/discord/)
 
-[Getting started](docs/getting-started.md) · [Guides](docs/guides.md) · [Concepts](docs/concepts.md) · [Contributing](CONTRIBUTING.md) · **[Discord](https://klyroo.xyz/discord/)**
+**[Documentation](https://db.klyroo.xyz/)** · [Getting started](docs/getting-started.md) · [Guides](docs/guides.md) · [Concepts](docs/concepts.md) · [Contributing](CONTRIBUTING.md) · **[Discord](https://klyroo.xyz/discord/)**
 
 A screen usually needs data from several endpoints, joined, filtered and sorted, and it must react when the user changes something. Klyroo.DB loads each kind of row once into a collection. Screens then ask for what they show with a LINQ query, and the query follows every change: a write of the user, a refresh, a push from the server.
 
