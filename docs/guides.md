@@ -42,7 +42,7 @@ To add a push to a collection that uses `Fetch`, write what arrives with `ApplyF
 hub.On<Todo>("TodoChanged", todo => db.Todos.ApplyFromServer(new() { Upserts = [todo] }));
 ```
 
-For a sync engine with its own protocol, derive from `CollectionSource<T, TKey>` and return it from `CreateSource` in a class derived from `CollectionOptions<T, TKey>`.
+For a sync engine with its own protocol, see [Write a source](#write-a-source).
 
 ## Write a query
 
@@ -68,9 +68,10 @@ var hours = from t in db.Tasks
 var all = db.Tasks.LeftJoin(db.Users, t => t.UserId, u => u.Id, (t, u) => new TaskLine(t.Id, t.Title, u?.Name ?? "Nobody"));
 ```
 
-- A group is a read-only list, so any LINQ aggregate works on it.
+- A group is a `LiveGroup<TKey, T>`, a read-only list, so any LINQ aggregate works on it.
 - `Where` after `GroupBy` is the `having` of SQL.
 - A `null` key joins nothing.
+- `orderby` gives an `OrderedLiveQuery<T>`, which adds `ThenBy` and `ThenByDescending`.
 - `query.ToList()` runs a query once, on the rows that are loaded.
 - Select records rather than anonymous types with lists inside: when a new result equals the old one, nothing renders.
 
@@ -135,6 +136,30 @@ Keep the query in a field. Written in the markup, it would be another query at e
 
 In a component that already has a base class, use a `LiveScope`: `_live = new LiveScope(() => InvokeAsync(StateHasChanged))`, then `_live.Observe(query)`, and dispose it with the component.
 
+## React to the changes in code
+
+A view raises `Changed` with what happened to each row, for a sound, a notification or a chart that animates:
+
+```csharp
+view.Changed += (_, e) =>
+{
+    foreach (RowChange<Order> change in e.Changes)
+    {
+        if (change.Kind == RowChangeKind.Added)
+            Notify($"New order: {change.Current!.Number}");
+    }
+};
+```
+
+The argument is a `LiveViewChangedEventArgs<T>`. `Changes` is empty when only the status changed: `view.Status` is a `LiveStatus`, `Loading`, then `Ready` or `Error`. It stays `Ready` when a later refresh fails, with the reason in `view.Error`.
+
+Every collection of a database is also an `ILiveCollection`, whatever its row type, for a page that shows the state of the synchronization:
+
+```csharp
+foreach (ILiveCollection collection in db.Collections.Values)
+    Console.WriteLine($"{collection.Name}: {collection.Status}, {collection.Count} rows, {collection.LastSyncedAt}");
+```
+
 ## Tell the user that a write was refused
 
 The row goes back to what it was, so say why. Once, in the layout:
@@ -148,7 +173,7 @@ private void OnFailed(object? sender, LiveTransaction transaction) =>
 
 `AddKlyrooDB` also writes each failure to the log. To wait for the answer in one place, before you leave a page for example, `await db.Todos.Insert(todo).Persisted`: it throws the error of the handler.
 
-`db.Todos.IsPending(id)` says whether a row still waits for the server, and `db.PendingTransactions` lists what waits.
+`transaction.State` is a `TransactionState`: `Open`, `Pending`, then `Completed`, `Failed` or `RolledBack`. `db.Todos.IsPending(id)` says whether a row still waits for the server, and `db.PendingTransactions` lists what waits.
 
 ## Avoid the request after a write
 
@@ -323,6 +348,52 @@ Create the view model on the main thread, as MAUI does for a page.
 ```
 
 The user searches, filters and sorts with Klyroo.Table, and the list follows the collection. Outside Blazor, run a `DataListRequest` of Klyroo.Query on a view with `schema.ExecuteInMemory(view.Rows, request)`.
+
+## Write a source
+
+A source feeds a collection for as long as a view observes it. This one follows a file of the device:
+
+```csharp
+public sealed class FileCollectionOptions<T, TKey> : CollectionOptions<T, TKey> where TKey : notnull
+{
+    public required string Path { get; init; }
+
+    public required JsonTypeInfo<T[]> Json { get; init; }
+
+    protected override CollectionSource<T, TKey> CreateSource() => new FileSource<T, TKey>(this);
+}
+
+public sealed class FileSource<T, TKey>(FileCollectionOptions<T, TKey> options) : CollectionSource<T, TKey> where TKey : notnull
+{
+    protected override async Task RunAsync(CollectionSync<T, TKey> sync, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            try
+            {
+                SyncPoint point = sync.BeginSnapshot();   // before the read
+                await using var file = File.OpenRead(options.Path);
+                sync.Replace(await JsonSerializer.DeserializeAsync(file, options.Json, cancellationToken) ?? [], point);
+            }
+            catch (Exception error) when (error is IOException or JsonException)
+            {
+                sync.Fail(error);
+            }
+            await Task.Delay(TimeSpan.FromSeconds(1), sync.TimeProvider, cancellationToken);
+        }
+    }
+}
+```
+
+`CollectionSync<T, TKey>` is where a source writes: `Replace` for a whole set, `Apply` for a `SyncBatch` of changes, `Fail` when the server cannot be reached. The `SyncPoint` says when the set was asked for, which tells the collection which local writes it already contains.
+
+Override `RefreshAsync` when the source can load on demand: the collection awaits it after a write. Override `Resume` to connect again at once when the network is back.
+
+## Write a storage
+
+`ILiveStorage` keeps two things: the rows of each collection (`StoredRow`, a key and its JSON) and the writes that wait (`StoredTransaction`, with one `StoredMutation` per row and its `MutationKind`). `LiveStorageJsonContext` serializes them without reflection. The database makes one call at a time, so a storage needs no lock of its own.
+
+Read `SqliteLiveStorage` first: it is short, and shows the two rules that matter. A transaction that is saved again keeps its place, and a save returns when the data is safe.
 
 ## Test
 

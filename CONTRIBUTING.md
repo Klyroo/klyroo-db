@@ -77,6 +77,7 @@ Solid arrows are project references, dotted arrows are the one NuGet dependency 
 | `tests/Klyroo.DB.Tests` | `QueryFuzzTests` compares each operator with LINQ to Objects, `ChaosTests` runs random writes against a server that fails, and the other files hold one subject each. |
 | `examples/` | A console app published with NativeAOT, and a WebAssembly app with an offline storage. |
 | `skills/klyroo-db` | A skill file that describes the library to AI coding agents. |
+| `docs/` | The documentation. `docs/api-reference.md` is generated from klyroo-stack: do not edit it by hand. |
 | `build/` | `Version.props` (the shared version), `verify-browser.mjs`, `ExactProjectReferences.targets` and the package icon. |
 
 [Concepts](docs/concepts.md) explains how a change travels and when an optimistic row goes away. Read it before a change to the core.
@@ -94,6 +95,12 @@ Solid arrows are project references, dotted arrows are the one NuGet dependency 
 dotnet build Klyroo.DB.slnx -c Release
 dotnet test Klyroo.DB.slnx -c Release --no-build
 dotnet format Klyroo.DB.slnx --include src/ tests/ examples/   # fix formatting of the files you touched
+```
+
+After a change of the public API or its XML documentation, build in Release and write the reference again, from a clone of `klyroo-stack` next to this one:
+
+```bash
+dotnet run --project build/Klyroo.Stack.ApiReference -c Release -- --repo klyroo-db
 ```
 
 The build treats warnings as errors and nullable reference types are enabled everywhere: fix a warning instead of suppressing it, and justify any `#pragma` or `[SuppressMessage]` in the code.

@@ -14,8 +14,7 @@ The documentation follows the [Diátaxis](https://diataxis.fr/) structure.
 
 - [Platforms](platforms.md): render modes, .NET MAUI, NativeAOT and browsers.
 - [FAQ](faq.md): symptoms, limitations and common questions.
-
-Every public type and member has XML documentation, which the editor shows. The generated API page of the other Klyroo libraries does not exist here yet.
+- [API reference](api-reference.md): every public type and member, generated from the code.
 
 ## Explanation
 
