@@ -11,7 +11,7 @@ You do not need to write C# to make a difference here, and none of these needs p
 | Fix a small, well-scoped problem | Issues labelled [good first issue](https://github.com/Klyroo/klyroo-db/issues?q=is%3Aopen+label%3A%22good+first+issue%22) | Comment on it to say you are taking it. |
 | Add a test | `tests/Klyroo.DB.Tests` (xUnit, bUnit for the components) | A scenario with two collections, a slow server and a failure is the most useful kind. |
 | Try it on a device | [Platforms](docs/platforms.md#net-maui) | No MAUI app is built in this repository, so a report from Android, iOS or Windows is worth a lot. |
-| Improve the docs | `README.md` and `docs/` | A clearer sentence, a missing step or a fixed example all count. |
+| Improve the docs | `README.md` and `docs/` | Every page of [db.klyroo.xyz](https://db.klyroo.xyz/) links to its source with "Edit this page". A clearer sentence, a missing step or a fixed example all count. |
 | Help someone else | [Discord](https://klyroo.xyz/discord/), [Discussions](https://github.com/Klyroo/klyroo-db/discussions) and open issues | Reproducing a reported bug, or answering a question you know the answer to, saves a maintainer time. |
 | Write a source | `src/Klyroo.DB.Core/Collections/CollectionSource.cs` | A source connects a collection to a sync engine. Open an issue first to agree on where it lives. |
 
@@ -77,7 +77,7 @@ Solid arrows are project references, dotted arrows are the one NuGet dependency 
 | `tests/Klyroo.DB.Tests` | `QueryFuzzTests` compares each operator with LINQ to Objects, `ChaosTests` runs random writes against a server that fails, and the other files hold one subject each. |
 | `examples/` | A console app published with NativeAOT, and a WebAssembly app with an offline storage. |
 | `skills/klyroo-db` | A skill file that describes the library to AI coding agents. |
-| `docs/` | The documentation. `docs/api-reference.md` is generated from klyroo-stack: do not edit it by hand. |
+| `docs/` | The pages of [db.klyroo.xyz](https://db.klyroo.xyz/), published on every push to `main` that touches them or `README.md`. `docs/api-reference.md` is generated from klyroo-stack: do not edit it by hand. |
 | `build/` | `Version.props` (the shared version), `verify-browser.mjs`, `ExactProjectReferences.targets` and the package icon. |
 
 [Concepts](docs/concepts.md) explains how a change travels and when an optimistic row goes away. Read it before a change to the core.
