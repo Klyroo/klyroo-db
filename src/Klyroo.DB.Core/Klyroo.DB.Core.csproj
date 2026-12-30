@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <RootNamespace>Klyroo.DB</RootNamespace>
+    <PackageId>Klyroo.DB.Core</PackageId>
+    <PackageTags>klyroo;reactive;live-query;linq;optimistic-ui;offline-first;sync;client-store;maui;headless;nativeaot</PackageTags>
+    <Description>Klyroo DB Core: typed client collections, incremental live LINQ queries, optimistic transactions and an offline outbox. No dependency, NativeAOT compatible.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsTrimmable>true</IsTrimmable>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Klyroo.DB.Tests" />
+  </ItemGroup>
+</Project>

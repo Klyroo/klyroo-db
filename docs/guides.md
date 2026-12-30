@@ -1,0 +1,347 @@
+# Guides
+
+Recipes for specific tasks. [Getting started](getting-started.md) comes first if you have not used the library yet.
+
+## Load a collection from an API
+
+```csharp
+Todos = AddCollection(new QueryCollectionOptions<Todo, Guid>
+{
+    Name = "todos",
+    Key = t => t.Id,
+    Fetch = async ct => await http.GetFromJsonAsync<Todo[]>("api/todos", ct),
+    RefetchInterval = TimeSpan.FromMinutes(1),
+});
+```
+
+`Fetch` returns **every** row of the collection: a row that is missing from the answer is deleted. Throw when the request fails, never return a part of the rows. It runs when the first view observes the collection, at `RefetchInterval` while one does, after a write, on `db.Todos.RefreshAsync()`, and on `db.Resume()`. A failed request is sent again three times (`Retries`).
+
+A collection without a handler is read-only: a write throws at once, and names the option to set.
+
+If a row holds a list, or if it is a class without equality, set `Comparer`. Otherwise two answers with the same content look different, and every refresh renders everything.
+
+## Receive changes from the server
+
+A stream collection takes an `IAsyncEnumerable` of `SyncBatch`, a plain record that serializes as it is. With SignalR:
+
+```csharp
+Todos = AddCollection(new StreamCollectionOptions<Todo, Guid>
+{
+    Name = "todos",
+    Key = t => t.Id,
+    Connect = ct => hub.StreamAsync<SyncBatch<Todo, Guid>>("WatchTodos", ct),
+    OnUpdate = async (m, ct) => await hub.InvokeAsync("Save", m.Rows, ct),
+});
+```
+
+On each connection, the server first sends a batch with `IsSnapshot = true` and every row, even when there is none. It then sends each change in `Upserts` and `Deletes`, the changes of this client included. When the stream ends, it is opened again after a delay that grows up to `MaxReconnectDelay`.
+
+To add a push to a collection that uses `Fetch`, write what arrives with `ApplyFromServer`:
+
+```csharp
+hub.On<Todo>("TodoChanged", todo => db.Todos.ApplyFromServer(new() { Upserts = [todo] }));
+```
+
+For a sync engine with its own protocol, derive from `CollectionSource<T, TKey>` and return it from `CreateSource` in a class derived from `CollectionOptions<T, TKey>`.
+
+## Write a query
+
+Every collection is a LINQ source. Join, group and nest:
+
+```csharp
+// Each open project with its late tasks.
+var late = from p in db.Projects
+           where !p.Archived
+           join t in db.Tasks.Where(t => t.Due < today).OrderBy(t => t.Due) on p.Id equals t.ProjectId into tasks
+           where tasks.Count > 0
+           orderby p.Name
+           select new ProjectLine(p.Id, p.Name, tasks);
+
+// Hours per person, the busiest first.
+var hours = from t in db.Tasks
+            group t by t.UserId into g
+            join u in db.Users on g.Key equals u.Id
+            orderby g.Sum(t => t.Hours) descending
+            select new PersonLine(u.Name, g.Count, g.Sum(t => t.Hours));
+
+// Tasks with their owner, if they have one.
+var all = db.Tasks.LeftJoin(db.Users, t => t.UserId, u => u.Id, (t, u) => new TaskLine(t.Id, t.Title, u?.Name ?? "Nobody"));
+```
+
+- A group is a read-only list, so any LINQ aggregate works on it.
+- `Where` after `GroupBy` is the `having` of SQL.
+- A `null` key joins nothing.
+- `query.ToList()` runs a query once, on the rows that are loaded.
+- Select records rather than anonymous types with lists inside: when a new result equals the old one, nothing renders.
+
+## Change a query when a value changes
+
+The lambdas of a query run when a **row** changes. They do not know that a variable they capture has changed, so observe another query:
+
+```razor
+@inherits LiveComponentBase
+@inject AppDb Db
+
+<input value="@_search" @oninput="Search" />
+
+@code {
+    [Parameter] public Guid ProjectId { get; set; }
+
+    private LiveView<TaskRow>? _tasks;
+    private string _search = "";
+
+    protected override void OnParametersSet() => Update();
+
+    private void Search(ChangeEventArgs e)
+    {
+        _search = (string)e.Value!;
+        Update();
+    }
+
+    private void Update()
+    {
+        var (project, search) = (ProjectId, _search);
+        Observe(ref _tasks, Db.Tasks.Where(t => t.ProjectId == project && t.Title.Contains(search, StringComparison.CurrentCultureIgnoreCase)));
+    }
+}
+```
+
+`Observe(ref ...)` starts the new view, then disposes the old one. The rows are already in memory, so there is no loading state in between.
+
+## Render a list without its page
+
+`KlyLive` observes a query and renders alone when the rows change:
+
+```razor
+<KlyLive Query="_late" Context="tasks">
+    <Loading><KlySpinner /></Loading>
+    <Failed Context="error">@error.Message</Failed>
+    <Empty>Nothing is late.</Empty>
+    <ChildContent>
+        <Virtualize Items="tasks.ToArray()" Context="task">
+            <p @key="task.Id">@task.Title</p>
+        </Virtualize>
+    </ChildContent>
+</KlyLive>
+
+@code {
+    private LiveQuery<TaskRow> _late = default!;
+
+    protected override void OnInitialized() => _late = Db.Tasks.Where(t => t.Due < DateTime.Today);
+}
+```
+
+Keep the query in a field. Written in the markup, it would be another query at each render of the page.
+
+In a component that already has a base class, use a `LiveScope`: `_live = new LiveScope(() => InvokeAsync(StateHasChanged))`, then `_live.Observe(query)`, and dispose it with the component.
+
+## Tell the user that a write was refused
+
+The row goes back to what it was, so say why. Once, in the layout:
+
+```csharp
+protected override void OnInitialized() => Db.TransactionFailed += OnFailed;
+
+private void OnFailed(object? sender, LiveTransaction transaction) =>
+    _ = InvokeAsync(() => _toaster.Add(transaction.Error!.Message));
+```
+
+`AddKlyrooDB` also writes each failure to the log. To wait for the answer in one place, before you leave a page for example, `await db.Todos.Insert(todo).Persisted`: it throws the error of the handler.
+
+`db.Todos.IsPending(id)` says whether a row still waits for the server, and `db.PendingTransactions` lists what waits.
+
+## Avoid the request after a write
+
+After a handler returns, a collection with a `Fetch` loads its rows again, to have what the server computed. When the answer of the write already contains it, confirm it:
+
+```csharp
+OnInsert = async (m, ct) =>
+{
+    var answer = await http.PostAsJsonAsync("api/todos", m.Rows, ct);
+    answer.EnsureSuccessStatusCode();
+    m.Confirm((await answer.Content.ReadFromJsonAsync<Todo[]>(ct))!);
+},
+OnDelete = async (m, ct) =>
+{
+    foreach (var id in m.Keys)
+        (await http.DeleteAsync($"api/todos/{id}", ct)).EnsureSuccessStatusCode();
+    m.Confirm();   // the server did exactly that
+},
+```
+
+Give every row of the write. The confirmed rows can have other keys than the inserted ones, when the server creates the keys. Keys made on the client with `Guid.CreateVersion7()` are simpler: a row can then be changed again before the first answer.
+
+## Write several rows as one
+
+```csharp
+using var tx = db.BeginTransaction();
+db.Projects.Insert(project, tx);
+db.Tasks.InsertRange(tasks, tx);
+await tx.CommitAsync();
+```
+
+The writes are visible at once, and nothing is sent before the commit. If the transaction is disposed without a commit, they are undone: an "edit then cancel" page needs nothing more. Each collection sends its part with its own handlers. To send everything in one request:
+
+```csharp
+using var tx = db.BeginTransaction(async (t, ct) =>
+{
+    var tasks = t.Mutations.OfType<LiveMutation<TaskRow, Guid>>().Select(m => m.Modified);
+    (await http.PostAsJsonAsync("api/import", tasks, ct)).EnsureSuccessStatusCode();
+});
+```
+
+Such a transaction is not kept in an offline storage, because a lambda cannot be stored.
+
+## Save while the user types
+
+```csharp
+private LiveDebouncer _typing = default!;
+
+protected override void OnInitialized() => _typing = Db.Debounce(TimeSpan.FromMilliseconds(500));
+
+private void OnInput(string text) => _typing.Run(tx => Db.Notes.Update(NoteId, n => n with { Text = text }, tx));
+```
+
+Every key is visible in every view at once. The server receives one update, half a second after the last key. Dispose the debouncer with the page: it sends what it holds.
+
+## Load a large set by part
+
+A collection is loaded whole. When the whole is too large, make one collection per part, named after it:
+
+```csharp
+public LiveCollection<Message, Guid> MessagesOf(Guid conversation) =>
+    GetOrAddCollection($"messages/{conversation}", name => new QueryCollectionOptions<Message, Guid>
+    {
+        Name = name,
+        Key = m => m.Id,
+        Fetch = async ct => await http.GetFromJsonAsync<Message[]>($"api/conversations/{conversation}/messages", ct),
+    });
+```
+
+Each part loads when a view observes it, and stops five minutes after the last one (`IdleTimeout`). Its rows stay in memory for the life of the database.
+
+## Work offline
+
+Give the database a storage, and each collection to keep the source-generated JSON type of its rows:
+
+```csharp
+[JsonSerializable(typeof(Todo))]
+public sealed partial class AppJson : JsonSerializerContext;
+
+// in AppDb
+PersistWith = AppJson.Default.Todo,
+```
+
+In .NET MAUI, native or Blazor Hybrid, with `Klyroo.DB.Sqlite`:
+
+```csharp
+builder.Services.AddSingleton(services => new AppDb(
+    new() { Storage = new SqliteLiveStorage(Path.Combine(FileSystem.AppDataDirectory, "app.db")) },
+    services.GetRequiredService<HttpClient>()));
+
+// in App.xaml.cs, or wherever you hold the database
+Connectivity.Current.ConnectivityChanged += (_, e) =>
+{
+    if (e.NetworkAccess == NetworkAccess.Internet)
+        db.Resume();
+};
+```
+
+In Blazor WebAssembly:
+
+```csharp
+builder.Services.AddKlyrooDB<AppDb>((services, options) =>
+    options.Storage = new BrowserLiveStorage(services.GetRequiredService<IJSRuntime>(), "app"));
+```
+
+```razor
+@* once, in the layout: resumes when the browser is online again or the page visible again *@
+<KlyDbConnection Db="Db" />
+```
+
+The browser also needs a service worker to load the app itself without a network: `dotnet new blazorwasm --pwa` has one.
+
+What you get:
+
+- At startup, the views show the rows of the last run at once, then the ones of the server.
+- A write is first stored, then sent. Without a network it waits, is retried after a growing delay or on `Resume`, and survives a restart. Stored writes leave one by one, in the order they were made.
+- An error that is not a matter of connection is a refusal: the write is rolled back and the next one leaves. `LiveDbOptions.ShouldRetry` decides, and [`IsTransient`](platforms.md#what-is-retried) is the default.
+
+What the server must do: **accept the same write twice**. A connection can be cut after the server has stored a write and before the app knows. Make handlers idempotent (a `PUT` by id), or send the id of the transaction, which stays the same:
+
+```csharp
+request.Headers.Add("Idempotency-Key", m.Transaction.Id.ToString());
+```
+
+Use one storage per user, with the id of the user in the file name or the storage name, and when a user signs out:
+
+```csharp
+await db.ClearStorageAsync();
+```
+
+It drops the writes that still wait, so check `db.PendingTransactions` first and warn the user.
+
+## Bind a native .NET MAUI list
+
+`Klyroo.DB.Core` is enough. A view gives an observable list that updates row by row, on the thread that asked for it:
+
+```csharp
+public sealed class TodosViewModel : IDisposable
+{
+    private readonly LiveView<Todo> _view;
+
+    public TodosViewModel(AppDb db)
+    {
+        _view = (from t in db.Todos where !t.Done orderby t.Title select t).Observe();
+        Todos = _view.ToObservableList();
+    }
+
+    public LiveObservableList<Todo> Todos { get; }
+
+    public void Dispose()
+    {
+        Todos.Dispose();
+        _view.Dispose();
+    }
+}
+```
+
+```xml
+<CollectionView ItemsSource="{Binding Todos}" />
+```
+
+Create the view model on the main thread, as MAUI does for a page.
+
+## Show a view in a Klyroo.Table list
+
+`Rows` is another list after each change, and the same one in between, which is what `KlyDataList` expects of `Items`:
+
+```razor
+<KlyDataList TItem="Todo" Items="_open.Rows" Schema="_schema">
+    ...
+</KlyDataList>
+```
+
+The user searches, filters and sorts with Klyroo.Table, and the list follows the collection. Outside Blazor, run a `DataListRequest` of Klyroo.Query on a view with `schema.ExecuteInMemory(view.Rows, request)`.
+
+## Test
+
+The library has no static state, so a test makes a database, and no server is needed:
+
+```csharp
+[Fact]
+public async Task Finishing_a_todo_removes_it_from_the_list()
+{
+    await using var db = new LiveDb();
+    var todos = db.AddCollection(new CollectionOptions<Todo, Guid>("todos", t => t.Id));
+    var todo = new Todo(Guid.NewGuid(), "a");
+    todos.Insert(todo);
+    using var open = todos.Where(t => !t.Done).Observe();
+
+    todos.Update(todo.Id, t => t with { Done = true });
+
+    Assert.Empty(open.Rows);
+}
+```
+
+`new LiveDbOptions { TimeProvider = fake }` controls every delay, and one `MemoryLiveStorage` given to two databases, one after the other, plays a restart.

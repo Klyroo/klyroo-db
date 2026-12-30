@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <RootNamespace>Klyroo.DB.Sqlite</RootNamespace>
+    <PackageId>Klyroo.DB.Sqlite</PackageId>
+    <PackageTags>klyroo;sqlite;offline;offline-first;outbox;persistence;maui;desktop;sync</PackageTags>
+    <Description>SQLite storage for Klyroo.DB in .NET MAUI and desktop apps: rows available at startup without a network, and writes that wait for the server across restarts.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsTrimmable>true</IsTrimmable>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <ProjectReference Include="..\Klyroo.DB.Core\Klyroo.DB.Core.csproj" />
+  </ItemGroup>
+</Project>

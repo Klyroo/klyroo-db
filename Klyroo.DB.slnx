@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Klyroo.DB.Core/Klyroo.DB.Core.csproj" />
+    <Project Path="src/Klyroo.DB/Klyroo.DB.csproj" />
+    <Project Path="src/Klyroo.DB.Sqlite/Klyroo.DB.Sqlite.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Klyroo.DB.Tests/Klyroo.DB.Tests.csproj" />
+  </Folder>
+  <Folder Name="/examples/">
+    <Project Path="examples/AotDbExample/AotDbExample.csproj" />
+    <Project Path="examples/WasmTodoExample/WasmTodoExample.csproj" />
+  </Folder>
+</Solution>

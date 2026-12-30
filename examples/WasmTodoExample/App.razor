@@ -1,0 +1,83 @@
+@using Klyroo.DB
+@using Microsoft.AspNetCore.Components.Web
+@inherits LiveComponentBase
+@inject AppDb Db
+
+<h1>Todos</h1>
+
+<KlyDbConnection Db="Db" />
+
+<form @onsubmit="Add">
+    <input aria-label="New todo" @bind="_title" @bind:event="oninput" />
+    <button type="submit">Add</button>
+</form>
+
+@if (_error is not null)
+{
+    <p role="alert">@_error</p>
+}
+
+<p id="summary">@_open.Count open, @_waiting waiting for the server</p>
+
+<KlyLive Query="_all" Context="todos">
+    <Loading><p>Loading...</p></Loading>
+    <Failed Context="error"><p>The list could not be loaded: @error.Message</p></Failed>
+    <Empty><p id="empty">Nothing to do.</p></Empty>
+    <ChildContent>
+        <ul>
+            @foreach (var todo in todos)
+            {
+                <li @key="todo.Id">
+                    <label>
+                        <input type="checkbox" checked="@todo.Done" @onchange="() => Db.Todos.Update(todo.Id, t => t with { Done = !t.Done })" />
+                        <span>@todo.Title</span>
+                    </label>
+                    <button type="button" aria-label="Delete @todo.Title" @onclick="() => Db.Todos.Delete(todo.Id)">Delete</button>
+                </li>
+            }
+        </ul>
+    </ChildContent>
+</KlyLive>
+
+@code {
+    private LiveQuery<Todo> _all = default!;
+    private LiveView<Todo> _open = default!;
+    private string _title = "";
+    private string? _error;
+    private int _waiting;
+
+    protected override void OnInitialized()
+    {
+        _all = from t in Db.Todos orderby t.CreatedAt select t;
+        _open = Observe(Db.Todos.Where(t => !t.Done));
+        Db.PendingTransactionsChanged += OnPendingChanged;
+        Db.TransactionFailed += OnFailed;
+    }
+
+    private void Add()
+    {
+        if (string.IsNullOrWhiteSpace(_title))
+            return;
+        Db.Todos.Insert(new(Guid.CreateVersion7(), _title.Trim(), false, DateTimeOffset.UtcNow));
+        (_title, _error) = ("", null);
+    }
+
+    private void OnPendingChanged(object? sender, EventArgs e) => _ = InvokeAsync(() =>
+    {
+        _waiting = Db.PendingTransactions.Count;
+        StateHasChanged();
+    });
+
+    private void OnFailed(object? sender, LiveTransaction transaction) => _ = InvokeAsync(() =>
+    {
+        _error = $"The server refused the change: {transaction.Error?.Message}";
+        StateHasChanged();
+    });
+
+    protected override void Dispose(bool disposing)
+    {
+        Db.PendingTransactionsChanged -= OnPendingChanged;
+        Db.TransactionFailed -= OnFailed;
+        base.Dispose(disposing);
+    }
+}

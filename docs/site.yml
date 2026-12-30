@@ -1,0 +1,47 @@
+# Settings of the documentation site of Klyroo.DB, for https://db.klyroo.xyz/ (.github/workflows/docs.yml).
+# Every setting is optional. The site reads README.md (home page) and docs/*.md (pages) as they are, with no front matter: a page title is its first # heading,
+# a description its first paragraph. This file only adds what the Markdown cannot say. Preview it with the command in the CONTRIBUTING.md of klyroo-stack.
+
+# The name in the header and on the home page. Without it: the first heading of README.md.
+title: Klyroo.DB
+
+# The line under the title on the home page. Without it: the first paragraph of README.md.
+tagline: A client database with live LINQ queries for .NET
+
+# The command next to the title on the home page.
+install: |
+  dotnet add package Klyroo.DB --prerelease                          # Blazor (brings Klyroo.DB.Core)
+  dotnet add package Klyroo.DB.Core --prerelease                     # native .NET MAUI, WPF, console
+  dotnet add package Klyroo.DB.Sqlite --prerelease                   # offline on a device
+
+# The NuGet packages linked from the header.
+packages:
+  - Klyroo.DB.Core
+  - Klyroo.DB
+  - Klyroo.DB.Sqlite
+
+# The home page. headline is two lines, the second in the accent color; lead is the paragraph under it. Without them: the title and the tagline.
+headline: |
+  Live LINQ queries
+  over your API.
+lead: >-
+  Load each kind of row once into a typed collection. Screens ask for what they show with LINQ and follow every change; writes show at once, and wait on the device when there is no network.
+
+# The accent of the site (#rrggbb): buttons, links, marks and the second line of the headline. The text variants that pass the contrast rules in light and
+# dark mode are computed from it.
+accent: "#2563eb"
+
+nav:
+  - group: Tutorial
+    pages:
+      - getting-started
+  - group: How-to guides
+    pages:
+      - guides
+  - group: Reference
+    pages:
+      - platforms
+      - faq
+  - group: Explanation
+    pages:
+      - concepts

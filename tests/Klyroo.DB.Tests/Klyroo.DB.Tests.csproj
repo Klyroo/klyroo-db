@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="bunit" />
+    <PackageReference Include="Klyroo.Query.Core" />
+    <ProjectReference Include="..\..\src\Klyroo.DB.Core\Klyroo.DB.Core.csproj" />
+    <ProjectReference Include="..\..\src\Klyroo.DB\Klyroo.DB.csproj" />
+    <ProjectReference Include="..\..\src\Klyroo.DB.Sqlite\Klyroo.DB.Sqlite.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

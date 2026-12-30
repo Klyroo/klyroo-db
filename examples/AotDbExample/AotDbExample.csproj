@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <PublishAot>true</PublishAot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Klyroo.DB.Core\Klyroo.DB.Core.csproj" />
+    <ProjectReference Include="..\..\src\Klyroo.DB.Sqlite\Klyroo.DB.Sqlite.csproj" />
+    <!-- The whole libraries, not only what the example calls: some trim errors show nowhere else. -->
+    <TrimmerRootAssembly Include="Klyroo.DB.Core" />
+    <TrimmerRootAssembly Include="Klyroo.DB.Sqlite" />
+  </ItemGroup>
+</Project>

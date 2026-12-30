@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <RootNamespace>Klyroo.DB</RootNamespace>
+    <PackageId>Klyroo.DB</PackageId>
+    <PackageTags>klyroo;blazor;webassembly;maui;reactive;live-query;linq;optimistic-ui;offline-first;indexeddb;sync;state-management</PackageTags>
+    <Description>Klyroo DB for Blazor Web &amp; .NET MAUI Hybrid: components that follow live LINQ queries, optimistic writes, and an IndexedDB storage that works offline. Built on Klyroo.DB.Core.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsTrimmable>true</IsTrimmable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.Web" />
+    <ProjectReference Include="..\Klyroo.DB.Core\Klyroo.DB.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Klyroo.DB.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <SupportedPlatform Include="browser" />
+    <SupportedPlatform Include="ios" />
+    <SupportedPlatform Include="android" />
+    <SupportedPlatform Include="maccatalyst" />
+    <SupportedPlatform Include="windows" />
+  </ItemGroup>
+</Project>
