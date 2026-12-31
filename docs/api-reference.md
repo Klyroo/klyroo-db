@@ -4,7 +4,7 @@
 
 ## Klyroo.DB.Core
 
-Classes (22) · Records (4) · Structs (2) · Interfaces (2) · Enums (4)
+Classes (30) · Records (4) · Structs (2) · Interfaces (3) · Enums (6)
 
 ### Classes
 
@@ -25,11 +25,16 @@ Describes a collection. This class on its own makes a local collection, whose ro
 | `IdleTimeout` (init) | `TimeSpan` | How long the synchronization goes on after the last view is disposed, so that going back to a page does not load again. The rows stay in memory after that, and are refreshed when a view observes them again. The default is five minutes. |
 | `Key` (required init) | `Func<T, TKey>` | The key of a row. It must not change during the life of the row; create it on the client with `Guid.CreateVersion7` when you can. |
 | `KeyText` (init) | `Func<TKey, string>?` | The text of a key in the storage, unique per key. The default is the invariant text of the key. |
+| `MigrateRow` (init) | `Func<int, JsonElement, T>?` | Makes a row of today from one that an earlier version of the app stored: it receives the version and the JSON. It runs at startup, once per stored row and per row of a waiting write, and the result is stored with the current version. Throw when the row cannot be migrated: `CollectionOptions.SchemaMismatchPolicy` then decides. Keep it pure: it can run inside the lock of the database. |
 | `Name` (required init) | `string` | The name of the collection, unique in its database. It also names the rows in the storage, so keep it stable between releases. |
+| `OnConflict` (init) | `Func<LiveConflict<T, TKey>, CancellationToken, Task<ConflictResolution<T>>>?` | Decides what to do when the server refuses a write because somebody else changed the row: the handler threw `MutationContext.Conflict`, or an `HttpRequestException` with the status 409 or 412. The rows are loaded again first, unless the handler gave them. Without it, such an answer is a refusal like another: the write is rolled back, and `TransactionFailed` says it. |
 | `OnDelete` (init) | `Func<MutationContext<T, TKey>, CancellationToken, Task>?` | Sends deleted rows to the server. See `MutationContext`. |
 | `OnInsert` (init) | `Func<MutationContext<T, TKey>, CancellationToken, Task>?` | Sends inserted rows to the server. See `MutationContext`. |
 | `OnUpdate` (init) | `Func<MutationContext<T, TKey>, CancellationToken, Task>?` | Sends updated rows to the server. See `MutationContext`. |
 | `PersistWith` (init) | `JsonTypeInfo<T>?` | Keeps the rows, and the writes that wait for the server, in `LiveDbOptions.Storage`. Give the source-generated type information of the row: `AppJsonContext.Default.Todo`. Without a storage it does nothing. |
+| `SchemaMismatchPolicy` (init) | `StoredSchemaMismatchPolicy` | What becomes of a stored row that cannot be read: it has another version and there is no `CollectionOptions.MigrateRow`, the migration throws, or the JSON is not the one of a row. The default is `StoredSchemaMismatchPolicy.Keep`. |
+| `SchemaVersion` (init) | `int` | The version of the shape of the rows in the storage. Raise it when a release of the app changes the row in a way that the JSON of the last one cannot be read, and give `CollectionOptions.MigrateRow`. The default is 0, which is also the version of what was stored before you set it. |
+| `VersionTag` (init) | `Func<T, string?>?` | The version of a row as the server gave it: an ETag, a `rowversion`, a number. A handler sends the one of `LiveMutation.VersionTag` in `If-Match`, so that the server can refuse a change made on an old row. With it, a write waits until the rows are loaded after the write of the same row before it, whose version it needs. |
 
 #### `CollectionSource<T, TKey>`
 
@@ -55,6 +60,29 @@ What a `CollectionSource` writes to.
 | `MarkReady()` | `void` | Says that the first load is done. `CollectionSync.Replace` and `CollectionSync.Apply` do it too. |
 | `Replace(IEnumerable<T> rows, SyncPoint point)` | `void` | Replaces the rows by a complete snapshot: a row that is missing from it is deleted. Local writes that reached the server before `point` are part of the snapshot and stop being optimistic in the same change; rows written after it are kept. |
 
+#### `ConflictResolution<T>`
+
+`Klyroo.DB` · class
+
+A decision about a `LiveConflict`, which creates it.
+
+| Property | Type | Description |
+| :--- | :--- | :--- |
+| `Kind` | `ConflictResolutionKind` | The decision. |
+| `Row` | `T` | The row to send, for `ConflictResolutionKind.Merge`. The default value otherwise. |
+
+#### `DeltaCollectionOptions<T, TKey>`
+
+`Klyroo.DB` · class · inherits `CollectionOptions<T, TKey>`
+
+A collection loaded once, then by its changes: each request says how far the last answer went, and receives what changed since. With a storage, that place is kept with the rows, so an app that starts again asks only for what it missed. The API must know the deleted rows; without that, use `QueryCollectionOptions`.
+
+| Property | Type | Description |
+| :--- | :--- | :--- |
+| `FetchChanges` (required init) | `Func<string?, CancellationToken, Task<SyncBatch<T, TKey>?>>` | Loads what changed since a cursor, the `SyncBatch.Cursor` of the last answer. The first argument is `null` when there is none: return every row, as `QueryCollectionOptions.Fetch` does. When the cursor is too old for the server, return every row too, with `SyncBatch.IsSnapshot`. Throw when the request fails; `null` is also an error. |
+| `RefetchInterval` (init) | `TimeSpan?` | Asks for the changes at this interval while a view observes the collection. The default is never. |
+| `Retries` (init) | `int` | How many times a failed request is sent again, after one, two, then four seconds. The default is 3. |
+
 #### `DependentTransactionException`
 
 `Klyroo.DB` · class · inherits `Exception`
@@ -65,6 +93,30 @@ A write was given up because it changes a row whose insert was refused.
 | :--- | :--- |
 | `DependentTransactionException(Exception? innerException)` | A write was given up because it changes a row whose insert was refused. |
 
+#### `EncodedLiveStorage`
+
+`Klyroo.DB` · class
+
+Passes the rows and the waiting writes of another storage through an `ILiveStorageCodec`: `new EncodedLiveStorage(new SqliteLiveStorage(path), codec)`.
+
+| Constructor | Description |
+| :--- | :--- |
+| `EncodedLiveStorage(ILiveStorage storage, ILiveStorageCodec codec)` | Passes the rows and the waiting writes of another storage through an `ILiveStorageCodec`: `new EncodedLiveStorage(new SqliteLiveStorage(path), codec)`. |
+
+| Property | Type | Description |
+| :--- | :--- | :--- |
+| `AcceptsPlain` (init) | `bool` | Whether rows and writes stored without a codec are read, then encoded in their place: what an app has on its devices when it starts to use one. The default is `true`. With `false` they cannot be read, so nobody can add a row to the storage without the key. |
+
+| Method | Returns | Description |
+| :--- | :--- | :--- |
+| `ClearAsync(CancellationToken cancellationToken)` | `ValueTask` | Deletes everything. |
+| `DisposeAsync()` | `ValueTask` | Closes the storage it writes to. |
+| `LoadRowsAsync(string collection, CancellationToken cancellationToken)` | `ValueTask<IReadOnlyList<StoredRow>>` | Reads the rows of a collection. |
+| `LoadTransactionsAsync(CancellationToken cancellationToken)` | `ValueTask<IReadOnlyList<StoredTransaction>>` | Reads the transactions that wait for the server. When several instances share the storage, each transaction goes to one of them only. |
+| `RemoveTransactionAsync(Guid id, CancellationToken cancellationToken)` | `ValueTask` | Removes a transaction that the server accepted or refused. |
+| `SaveRowsAsync(string collection, IReadOnlyList<StoredRow> upserts, IReadOnlyList<string> deletes, CancellationToken cancellationToken)` | `ValueTask` | Writes and deletes rows of a collection, all or none. |
+| `SaveTransactionAsync(StoredTransaction transaction, CancellationToken cancellationToken)` | `ValueTask` | Adds a transaction, or replaces the one with the same id without changing its place. |
+
 #### `LiveCollection<T, TKey>`
 
 `Klyroo.DB` · class · inherits `LiveQuery<T>`
@@ -73,6 +125,7 @@ A typed set of rows with a key, kept in sync with a server or local to the app. 
 
 | Property | Type | Description |
 | :--- | :--- | :--- |
+| `Conflicts` | `IReadOnlyList<LiveConflict<T, TKey>>` | The writes that the server refused because somebody else changed the row, and that wait for the user, oldest first. `PendingTransactionsChanged` is raised when the list changes. |
 | `Count` | `int` | The number of rows, optimistic changes included. |
 | `Error` | `Exception?` | The error of the last load or refresh, or `null` when it succeeded. |
 | `LastSyncedAt` | `DateTimeOffset?` | When the source last sent data, or `null`. |
@@ -95,6 +148,40 @@ A typed set of rows with a key, kept in sync with a server or local to the app. 
 | `Update(TKey key, Func<T, T> change, LiveTransaction? transaction = null)` | `LiveTransaction` | Changes a row: `todos.Update(id, t => t with { Done = true })`. The change is visible at once. The lambda returns a new row and leaves the one it receives alone, because views share it. |
 | `UpdateRange(IEnumerable<TKey> keys, Func<T, T> change, LiveTransaction? transaction = null)` | `LiveTransaction` | Changes rows, in one transaction. |
 
+#### `LiveConflict<T, TKey>`
+
+`Klyroo.DB` · class
+
+A write that the server refused because the row changed since the user read it. `CollectionOptions.OnConflict` receives it, and `LiveCollection.Conflicts` lists those that wait for the user. It does not change: a later version of the server makes another one.
+
+| Property | Type | Description |
+| :--- | :--- | :--- |
+| `Base` | `T` | The row that the user changed. The default value for an insert. |
+| `IsDeletedOnServer` | `bool` | Whether the server no longer has the row. |
+| `Key` | `TKey` | The key of the row. |
+| `Kind` | `MutationKind` | What the user did to the row. |
+| `Local` | `T` | The row as the user wants it. The default value for a delete. |
+| `Server` | `T` | The row as the server has it, or the last one known when it could not be loaded. The default value when the server has none. |
+| `Transaction` | `LiveTransaction` | The transaction of the write. Its `LiveTransaction.Error` is the answer of the server, and `LiveTransaction.Attempts` says how many times it was sent. |
+
+| Method | Returns | Description |
+| :--- | :--- | :--- |
+| `AcceptServer()` | `ConflictResolution<T>` | Gives the write up: the row becomes the one of the server. The other rows of the transaction are still sent; one with no other row is `TransactionState.RolledBack`. |
+| `DeferToUser()` | `ConflictResolution<T>` | Keeps the write for later: the row stays as the user made it, the transaction is `TransactionState.Conflicted`, and the conflict is in `LiveCollection.Conflicts`, across restarts when the collection is stored. Later writes of the same row wait with it, and the others go on. |
+| `ForceLocal()` | `ConflictResolution<T>` | Sends the write again as it is, on top of `LiveConflict.Server`: `LiveMutation.Original` and its `LiveMutation.VersionTag` are then those of the server. What the other person changed is lost. An update of a row that is deleted becomes an insert when the collection has `OnInsert`. If the API reads the version in the row itself, use `LiveConflict.Merge` with the one of the server. |
+| `Merge(T row)` | `ConflictResolution<T>` | Sends another row, made from both: `c.Merge(c.Server! with { Title = c.Local!.Title })`. |
+| `Resolve(ConflictResolution<T> resolution)` | `LiveTransaction` | Decides for a conflict that waits: `conflict.Resolve(conflict.ForceLocal())`. The write is sent when no other row of its transaction waits. |
+
+#### `LiveConflictException`
+
+`Klyroo.DB` · class · inherits `Exception`
+
+The server refused a write because somebody else changed the row. A handler throws the one of `MutationContext.Conflict`; a transaction with its own function can throw one of its own. An `HttpRequestException` with the status 409 or 412 has the same meaning.
+
+| Constructor | Description |
+| :--- | :--- |
+| `LiveConflictException(string? message = null, Exception? innerException = null)` | The server refused a write because somebody else changed the row. A handler throws the one of `MutationContext.Conflict`; a transaction with its own function can throw one of its own. An `HttpRequestException` with the status 409 or 412 has the same meaning. |
+
 #### `LiveDb`
 
 `Klyroo.DB` · class
@@ -113,7 +200,7 @@ The client database of an app: a set of collections that live queries can join a
 | Event | Type | Description |
 | :--- | :--- | :--- |
 | `BackgroundError` | `EventHandler<Exception>?` | Raised for an error that no caller can receive: the storage, the lambda of a query, an event handler. Log it. |
-| `PendingTransactionsChanged` | `EventHandler?` | Raised when `LiveDb.PendingTransactions` changes, and when one of them will be sent again. |
+| `PendingTransactionsChanged` | `EventHandler?` | Raised when `LiveDb.PendingTransactions` changes, when one of them will be sent again, and when a conflict starts to wait for the user or ends. |
 | `TransactionFailed` | `EventHandler<LiveTransaction>?` | Raised when a transaction fails, after its changes were rolled back. Show it to the user: the change they made has just disappeared. |
 
 | Method | Returns | Description |
@@ -121,6 +208,7 @@ The client database of an app: a set of collections that live queries can join a
 | `AddCollection<T, TKey>(CollectionOptions<T, TKey> options)` | `LiveCollection<T, TKey>` | Adds a collection. It loads nothing until a view observes it. |
 | `BeginTransaction(Func<LiveTransaction, CancellationToken, Task>? persist = null)` | `LiveTransaction` | Starts a transaction. Pass it to `Insert`, `Update` and `Delete`: the changes are visible at once, and nothing is sent before `LiveTransaction.CommitAsync`. Dispose it, so that a transaction left without a commit is rolled back. |
 | `ClearStorageAsync()` | `Task` | Rolls back the waiting transactions, empties the storage and stops using it. Call it when the user signs out, then dispose the database: the rows still in memory belong to that user. |
+| `CreateParameter<T>(T value)` | `LiveParameter<T>` | Creates a value that queries follow: a search, a page. See `LiveParameter`. |
 | `Debounce(TimeSpan quietPeriod, Func<LiveTransaction, CancellationToken, Task>? persist = null)` | `LiveDebouncer` | Creates a debouncer: writes that follow each other closely, as the user types or drags, are visible at once and sent as one transaction. |
 | `Dispose()` | `void` | Like `LiveDb.DisposeAsync`, without waiting for the end. |
 | `DisposeAsync()` | `ValueTask` | Stops the collections and the views. The writes already sent are awaited, so that closing a page or a circuit does not lose them; the durable ones that wait stay in the storage. A handler of an event must not block on it, because it waits for the events to end. |
@@ -196,6 +284,7 @@ The net change of one row in a transaction.
 | `KeyObject` | `object` | The key of the row, boxed. The typed one is on `LiveMutation`. |
 | `Modified` | `T` | The row after the transaction. The default value for a delete. |
 | `Original` | `T` | The row before the transaction. The default value for an insert. |
+| `VersionTag` | `string?` | The version of the row that was changed, from `CollectionOptions.VersionTag`: send it in `If-Match`. `null` for an insert, and without that option. |
 
 #### `LiveObservableList<T>`
 
@@ -206,6 +295,17 @@ The rows of a `LiveView` as an observable list, to bind to a `CollectionView` of
 | Method | Returns | Description |
 | :--- | :--- | :--- |
 | `Dispose()` | `void` | Stops the updates. The list keeps its last content. |
+
+#### `LiveParameter<T>`
+
+`Klyroo.DB` · class
+
+A value that queries follow: the text of a search box, a page, a selected project. Create it with `LiveDb.CreateParameter`, give it to `LiveQuery.Where`, `Skip` or `Take`, and set `LiveParameter.Value`: the views that use it go from the old rows to the new ones in one step, and stay the same views.
+
+| Property | Type | Description |
+| :--- | :--- | :--- |
+| `Db` | `LiveDb` | The database whose queries can use it. |
+| `Value` (get, set) | `T` | The value. When it is set to a different one, the views are up to date before the setter returns. It can be set from any thread, and not from the lambda of a query. |
 
 #### `LiveQuery<T>`
 
@@ -219,20 +319,41 @@ A query over the collections of a `LiveDb`, written with the LINQ operators or w
 
 | Method | Returns | Description |
 | :--- | :--- | :--- |
+| `Concat(LiveQuery<T> second)` | `LiveQuery<T>` | Puts the rows of another query after those of this one. A row that is in both comes twice. |
 | `Distinct()` | `LiveQuery<T>` | Keeps one row of each set of equal rows, the first in the order of the query. |
 | `GroupBy<TKey>(Func<T, TKey> keySelector)` | `LiveQuery<LiveGroup<TKey, T>>` | Groups the rows that have the same key. |
 | `GroupBy<TKey, TElement>(Func<T, TKey> keySelector, Func<T, TElement> elementSelector)` | `LiveQuery<LiveGroup<TKey, TElement>>` | Groups a value of the rows that have the same key. |
 | `GroupJoin<TInner, TKey, TResult>(LiveQuery<TInner> inner, Func<T, TKey> outerKeySelector, Func<TInner, TKey> innerKeySelector, Func<T, IReadOnlyList<TInner>, TResult> resultSelector)` | `LiveQuery<TResult>` | Gives each row the list of the rows of another query that have the same key: a customer with its orders. This is `join … into` in the query syntax. |
 | `Join<TInner, TKey, TResult>(LiveQuery<TInner> inner, Func<T, TKey> outerKeySelector, Func<TInner, TKey> innerKeySelector, Func<T, TInner, TResult> resultSelector)` | `LiveQuery<TResult>` | Pairs each row with every row of another query that has the same key. A null key matches nothing. |
 | `LeftJoin<TInner, TKey, TResult>(LiveQuery<TInner> inner, Func<T, TKey> outerKeySelector, Func<TInner, TKey> innerKeySelector, Func<T, TInner, TResult> resultSelector)` | `LiveQuery<TResult>` | Like `LiveQuery.Join`, and keeps the rows that match nothing: the result selector then receives the default value. |
+| `LiveAny()` | `LiveScalar<bool>` | Whether there is a row, as a live value. Unlike `LiveQuery.LiveCount`, it does not change with each row. |
+| `LiveCount()` | `LiveScalar<int>` | The number of rows, as a live value. |
+| `LiveFirst()` | `LiveScalar<T>` | The first row in the order of the query, as a live value: `orders.OrderByDescending(o => o.Date).LiveFirst()` is the last order. |
+| `LiveSum<TValue>(Func<T, TValue> selector)` | `LiveScalar<TValue>` | The sum of a value of the rows, as a live value. |
 | `Observe()` | `LiveView<T>` | Starts the query. The view holds the current rows at once and follows every change until it is disposed. |
 | `OrderBy<TValue>(Func<T, TValue> keySelector, IComparer<TValue>? comparer = null)` | `OrderedLiveQuery<T>` | Sorts the rows by a value, smallest first. It replaces an earlier order; add a second criterion with `ThenBy`. |
 | `OrderByDescending<TValue>(Func<T, TValue> keySelector, IComparer<TValue>? comparer = null)` | `OrderedLiveQuery<T>` | Sorts the rows by a value, largest first. It replaces an earlier order; add a second criterion with `ThenBy`. |
 | `Select<TResult>(Func<T, TResult> selector)` | `LiveQuery<TResult>` | Turns each row into another value. A change that gives an equal value goes no further, so a narrow record avoids useless renders. |
+| `SelectMany<TResult>(Func<T, IEnumerable<TResult>> selector)` | `LiveQuery<TResult>` | Gives one row per element of a list that each row holds: `posts.SelectMany(p => p.Tags)`. |
+| `SelectMany<TElement, TResult>(Func<T, IEnumerable<TElement>> collectionSelector, Func<T, TElement, TResult> resultSelector)` | `LiveQuery<TResult>` | Pairs each row with the elements of a list that it holds: `from p in posts from tag in p.Tags select …`. To pair the rows of two collections, use `Join`. |
 | `Skip(int count)` | `LiveQuery<T>` | Leaves out the first rows. |
+| `Skip<TValue>(LiveParameter<TValue> parameter, Func<TValue, int> count)` | `LiveQuery<T>` | Leaves out the first rows, as many as a value that changes says: `Skip(page, p => p * 20)`. |
 | `Take(int count)` | `LiveQuery<T>` | Keeps the first rows. When one of them goes away, the next row takes the free place. |
+| `Take<TValue>(LiveParameter<TValue> parameter, Func<TValue, int> count)` | `LiveQuery<T>` | Keeps the first rows, as many as a value that changes says: `Take(shown, n => n)` for a "show more" button. |
 | `ToList()` | `IReadOnlyList<T>` | Runs the query once on the rows that are loaded now, without following them and without starting a synchronization. |
+| `Union(LiveQuery<T> second)` | `LiveQuery<T>` | Like `LiveQuery.Concat`, and keeps one row of each set of equal rows. |
 | `Where(Func<T, bool> predicate)` | `LiveQuery<T>` | Keeps the rows that match a condition. After `GroupBy`, it is the `having` of SQL. |
+| `Where<TValue>(LiveParameter<TValue> parameter, Func<T, TValue, bool> predicate)` | `LiveQuery<T>` | Keeps the rows that match a condition on a value that changes: `Where(search, (t, text) => t.Title.Contains(text))`. When the parameter changes, the condition runs again on the rows of this query, and the view goes to the new result in one step. |
+
+#### `LiveScalar<T>`
+
+`Klyroo.DB` · class
+
+One value computed from a query: a count, a sum, the first row. It is a description, like `LiveQuery`, until `LiveScalar.Observe` turns it into a `LiveValue`.
+
+| Method | Returns | Description |
+| :--- | :--- | :--- |
+| `Observe()` | `LiveValue<T>` | Starts to follow the value. It is right at once for the rows that are loaded, and changes with them until it is disposed. |
 
 #### `LiveStorageJsonContext`
 
@@ -242,9 +363,11 @@ The JSON of the records of a storage, without reflection.
 
 | Property | Type | Description |
 | :--- | :--- | :--- |
+| `Boolean` | `JsonTypeInfo<bool>` | Defines the source generated JSON serialization contract metadata for a given type. |
 | `DateTimeOffset` | `JsonTypeInfo<DateTimeOffset>` | Defines the source generated JSON serialization contract metadata for a given type. |
 | `static Default` | `LiveStorageJsonContext` | The default `JsonSerializerContext` associated with a default `JsonSerializerOptions` instance. |
 | `Guid` | `JsonTypeInfo<Guid>` | Defines the source generated JSON serialization contract metadata for a given type. |
+| `Int32` | `JsonTypeInfo<int>` | Defines the source generated JSON serialization contract metadata for a given type. |
 | `IReadOnlyListStoredMutation` | `JsonTypeInfo<IReadOnlyList<StoredMutation>>` | Defines the source generated JSON serialization contract metadata for a given type. |
 | `MutationKind` | `JsonTypeInfo<MutationKind>` | Defines the source generated JSON serialization contract metadata for a given type. |
 | `StoredMutation` | `JsonTypeInfo<StoredMutation>` | Defines the source generated JSON serialization contract metadata for a given type. |
@@ -264,11 +387,11 @@ A set of writes that succeed or fail together. `Insert`, `Update` and `Delete` r
 | :--- | :--- | :--- |
 | `Attempts` | `int` | How many times it was sent. |
 | `CreatedAt` | `DateTimeOffset` | When the transaction was created. |
-| `Error` | `Exception?` | Why the transaction failed, or the last error of a durable one that will be sent again. |
+| `Error` | `Exception?` | Why the transaction failed or is in conflict, or the last error of one that will be sent again. |
 | `Id` | `Guid` | Identifies the transaction, and stays the same when it is sent again: use it as an idempotency key. |
 | `IsDurable` | `bool` | Whether the transaction survives a restart of the app until the server accepts it. |
 | `Mutations` | `IReadOnlyList<LiveMutation>` | The net change of each row, in the order of the first write of each. |
-| `Persisted` | `Task` | Completes when the server accepted the transaction and its rows are in the collections. It fails with the error of the handler, and is canceled by `LiveTransaction.Rollback`. An app need not await it: `TransactionFailed` reports every failure. |
+| `Persisted` | `Task` | Completes when the server accepted the transaction and its rows are in the collections. It fails with the error of the handler, and is canceled by `LiveTransaction.Rollback`. While the transaction is `TransactionState.Conflicted`, it waits for the user. An app need not await it: `TransactionFailed` reports every failure. |
 | `State` | `TransactionState` | Where the transaction stands. |
 | `Stored` | `Task` | Completes when a durable transaction is written in the storage: from then on it survives a restart. At once when it is not durable. |
 
@@ -277,6 +400,27 @@ A set of writes that succeed or fail together. `Insert`, `Update` and `Delete` r
 | `CommitAsync()` | `Task` | Sends the transaction to the server. |
 | `Dispose()` | `void` | Rolls the transaction back if it was not committed. |
 | `Rollback()` | `bool` | Undoes the changes, before the commit or while the transaction waits for the server. A request already sent is canceled, but the server may have received it: the collections are then loaded again. |
+
+#### `LiveValue<T>`
+
+`Klyroo.DB` · class
+
+A value kept up to date. A change of a row costs what the change costs: the other rows are not read again.
+
+| Property | Type | Description |
+| :--- | :--- | :--- |
+| `Error` | `Exception?` | The error of the first collection that has one, or of a lambda of the query. With `LiveStatus.Ready`, the rows are those of the last load that succeeded. |
+| `Status` | `LiveStatus` | `LiveStatus.Ready` when every collection of the query was loaded, `LiveStatus.Error` when one could not be, and `LiveStatus.Loading` otherwise. |
+| `Value` | `T` | The value now. While `LiveValue.Status` is `LiveStatus.Loading`, it is the one of the rows that are there: 0 for a count, usually. |
+
+| Event | Type | Description |
+| :--- | :--- | :--- |
+| `Changed` | `EventHandler?` | Raised after the value, the status or the error changed, and not when a change of the rows gives an equal value. It is raised as `Changed` is. |
+
+| Method | Returns | Description |
+| :--- | :--- | :--- |
+| `Dispose()` | `void` | Stops following the rows. `LiveValue.Value` stays as it is. |
+| `WhenReadyAsync(CancellationToken cancellationToken = default)` | `Task` | Waits until every collection of the query was loaded once. |
 
 #### `LiveView<T>`
 
@@ -347,7 +491,8 @@ What a handler receives: the mutations of one kind that a transaction made in th
 | Method | Returns | Description |
 | :--- | :--- | :--- |
 | `Confirm()` | `void` | Says that the server stored exactly what was sent, so the rows need not be loaded again. |
-| `Confirm(params IEnumerable<T> rows)` | `void` | Gives the rows as the server stored them, with the values it computed, so they need not be loaded again. For an insert, they replace the inserted rows, even under another key. |
+| `Confirm(params IEnumerable<T> rows)` | `void` | Gives the rows as the server stored them, with the values it computed, so they need not be loaded again. For an insert, they replace the inserted rows, even under another key. In a handler that makes one request per row, call it after each: if a later one fails and the transaction is sent again, the rows already confirmed are not. |
+| `Conflict(params IEnumerable<T> rows)` | `LiveConflictException` | Says that the server refused the write because somebody else changed the row. Throw the result: `throw m.Conflict(await answer.Content.ReadFromJsonAsync<Todo>(ct))`. |
 
 #### `OrderedLiveQuery<T>`
 
@@ -398,9 +543,12 @@ The change of one row in a storage.
 | Property | Type | Description |
 | :--- | :--- | :--- |
 | `Collection` (init) | `string` | The name of the collection. |
+| `IsConflicted` (init) | `bool` | Whether the server refused the change because somebody else changed the row, and the user has not decided yet. |
 | `Kind` (init) | `MutationKind` | What it does. |
 | `Modified` (init) | `string?` | The row after, as JSON. |
 | `Original` (init) | `string?` | The row before, as JSON. |
+| `Server` (init) | `string?` | With `StoredMutation.IsConflicted`, the row of the server, as JSON. `null` when the server has none. |
+| `Version` (init) | `int` | The `CollectionOptions.SchemaVersion` of the collection when the change was written. See `StoredRow.Version`. |
 
 #### `StoredRow`
 
@@ -416,6 +564,7 @@ A row in a storage.
 | :--- | :--- | :--- |
 | `Json` (init) | `string` | The row. |
 | `Key` (init) | `string` | The text of its key. |
+| `Version` (init) | `int` | The `CollectionOptions.SchemaVersion` of the collection when the row was written. A storage gives it back as it was; a row without one is at version 0. |
 
 #### `StoredTransaction`
 
@@ -441,6 +590,7 @@ Changes sent by a server. It is a plain record, so it can be the message of a Si
 
 | Property | Type | Description |
 | :--- | :--- | :--- |
+| `Cursor` (init) | `string?` | How far the changes go, in the words of the server: `DeltaCollectionOptions` gives it back with the next request. Without one, the next request asks for every row. The other collections do not use it. |
 | `Deletes` (init) | `IReadOnlyList<TKey>` | The keys of the rows that were deleted. |
 | `IsSnapshot` (init) | `bool` | Whether `SyncBatch.Upserts` holds every row, so that the others are deleted. The first message of a connection should be a snapshot. |
 | `Upserts` (init) | `IReadOnlyList<T>` | The rows that were added or changed, complete. |
@@ -506,7 +656,31 @@ Keeps rows and waiting transactions on the device. `Klyroo.DB.Sqlite` has one fo
 | `SaveRowsAsync(string collection, IReadOnlyList<StoredRow> upserts, IReadOnlyList<string> deletes, CancellationToken cancellationToken)` | `ValueTask` | Writes and deletes rows of a collection, all or none. |
 | `SaveTransactionAsync(StoredTransaction transaction, CancellationToken cancellationToken)` | `ValueTask` | Adds a transaction, or replaces the one with the same id without changing its place. |
 
+#### `ILiveStorageCodec`
+
+`Klyroo.DB` · interface
+
+Changes what a storage keeps of each row, to encrypt or to compress it. Give it to an `EncodedLiveStorage`. The library has no codec of its own, because where the key of an app is kept depends on its platform: the guide "Encrypt what is stored" has one to copy.
+
+| Method | Returns | Description |
+| :--- | :--- | :--- |
+| `DecodeAsync(ReadOnlyMemory<byte> payload, string context, CancellationToken cancellationToken)` | `ValueTask<byte[]>` | Gives back what `ILiveStorageCodec.EncodeAsync` received. When it throws, because the key is another one for example, the row or the write is one that cannot be read: `CollectionOptions.SchemaMismatchPolicy` decides. |
+| `EncodeAsync(ReadOnlyMemory<byte> payload, string context, CancellationToken cancellationToken)` | `ValueTask<byte[]>` | Encodes a payload before it is stored. When it throws, nothing is stored and `BackgroundError` says why. |
+
 ### Enums
+
+#### `ConflictResolutionKind`
+
+`Klyroo.DB` · enum
+
+What becomes of a write that the server refused because somebody else changed the row.
+
+| Value | Description |
+| :--- | :--- |
+| `AcceptServer` | The write is given up, and the row of the server stays. |
+| `ForceLocal` | The write is sent again as it is, on top of the row of the server. |
+| `Merge` | Another row is sent, made from both. |
+| `DeferToUser` | The write waits, until `LiveConflict.Resolve` is called. |
 
 #### `LiveStatus`
 
@@ -545,6 +719,18 @@ What happened to a row of a view.
 | `Updated` | The row changed, or moved to another place. |
 | `Removed` | The row left the view. |
 
+#### `StoredSchemaMismatchPolicy`
+
+`Klyroo.DB` · enum
+
+What becomes of what is in the storage and that the app can no longer read. In every case `BackgroundError` says it.
+
+| Value | Description |
+| :--- | :--- |
+| `Keep` | It stays in the storage, out of the way: a version of the app that can read it may come back. The rows come from the server again, and a waiting write is not sent. |
+| `DiscardRows` | The rows are deleted from the storage. Waiting writes are kept there, as with `StoredSchemaMismatchPolicy.Keep`: they are the only copy of what the user did. |
+| `DiscardRowsAndWrites` | The rows are deleted from the storage, and the waiting writes with them. What the user did offline is lost. |
+
 #### `TransactionState`
 
 `Klyroo.DB` · enum
@@ -557,7 +743,8 @@ Where a transaction stands.
 | `Pending` | It was committed, and waits for the server. |
 | `Completed` | The server accepted it. |
 | `Failed` | The server refused it, and its changes were rolled back. See `LiveTransaction.Error`. |
-| `RolledBack` | The app rolled it back. |
+| `RolledBack` | The app rolled it back, or gave all of it up in a conflict. |
+| `Conflicted` | The server refused it because somebody else changed a row, and the user has not decided yet: see `LiveCollection.Conflicts`. Its changes stay visible, and nothing is sent. |
 
 ## Klyroo.DB
 
@@ -650,7 +837,8 @@ The views of a component: it renders the component when one of them changes, and
 | :--- | :--- | :--- |
 | `Dispose()` | `void` | Disposes the views. |
 | `Observe<T>(LiveQuery<T> query)` | `LiveView<T>` | Observes a query until the scope is disposed. |
-| `Observe<T>(ref LiveView<T>? view, LiveQuery<T> query)` | `void` | Observes another query in place of a view: when a parameter or a filter changes, for example. The old view is disposed. |
+| `Observe<T>(LiveScalar<T> scalar)` | `LiveValue<T>` | Observes a count, a sum or another value until the scope is disposed. |
+| `Observe<T>(ref LiveView<T>? view, LiveQuery<T> query)` | `void` | Observes another query in place of a view, when the query itself changes: another order, another join. For a value that changes, a search or a page, a `LiveParameter` keeps the view. The old view is disposed. |
 
 ## Klyroo.DB.Sqlite
 

@@ -151,7 +151,7 @@ _next = Observe(open.OrderBy(t => t.Due).LiveFirst());                          
 
 Read `_count.Value`. A row that changes costs that row, not a new count, and nothing renders when the value stays the same: a menu that shows `LiveAny` ignores the thousand rows behind it. The smallest or the largest is the `LiveFirst` of an order. For a value per group, use `group by`: see [Write a query](#write-a-query).
 
-In a component, `Observe` disposes the value with it. Elsewhere, call `LiveCount().Observe()`, handle `Changed`, and dispose it.
+`LiveCount()` and the others return a `LiveScalar<T>`, which describes the value as a `LiveQuery<T>` describes rows. In a component, `Observe` disposes the value with it. Elsewhere, call `LiveCount().Observe()`, handle `Changed`, and dispose it.
 
 ## Render a list without its page
 
@@ -304,6 +304,7 @@ A write that waits is `TransactionState.Conflicted`. The user still sees the row
 
 What to know:
 
+- A server that does not answer 409 or 412 can still report one: throw a `LiveConflictException` in the handler. `Kind` of the answer, a `ConflictResolutionKind`, says which of the four was chosen, for a log.
 - Without `OnConflict`, a 409 or a 412 stays a refusal: the write is undone, and `TransactionFailed` says it.
 - Set `VersionTag` even if the version travels in the row and not in `If-Match`: it gives the version of an accepted write to the next write of the row.
 - Confirm a write with the row of the answer, as above. Without it, a write restored after a restart can be in conflict with the one before it, and `OnConflict` is asked.
@@ -497,7 +498,7 @@ MigrateRow = (version, json) =>
 
 What was stored before you set `SchemaVersion` has the version 0. The writes that still wait are migrated too, so a change made offline with the last release is sent with the new shape. After several releases, `switch` on `version`: an app can come from any of them.
 
-`SchemaMismatchPolicy` decides for what cannot be read, because `MigrateRow` is missing or throws, or because the user went back to an older release:
+`SchemaMismatchPolicy`, a `StoredSchemaMismatchPolicy`, decides for what cannot be read, because `MigrateRow` is missing or throws, or because the user went back to an older release:
 
 | Policy | Rows | Waiting writes |
 | :--- | :--- | :--- |
