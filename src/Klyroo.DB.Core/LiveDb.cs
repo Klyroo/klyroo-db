@@ -901,6 +901,8 @@ public class LiveDb : IAsyncDisposable, IDisposable
                 transaction.Predecessors.Add(last);
             last = transaction;
             Enlist(transaction);
+            if (stored.IsOutdated)
+                StoreAgain([transaction]);
         }
         if (last is null)
             return;

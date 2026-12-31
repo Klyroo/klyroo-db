@@ -55,13 +55,23 @@ public sealed record StoredRow(string Key, string Json)
     /// at version 0.
     /// </summary>
     public int Version { get; init; }
+
+    /// <summary>Why an <see cref="EncodedLiveStorage"/> could not decode the row.</summary>
+    internal Exception? Unreadable { get; init; }
+
+    /// <summary>Whether the row must be written again, because it was stored without the codec.</summary>
+    internal bool IsOutdated { get; init; }
 }
 
 /// <summary>A transaction in a storage.</summary>
 /// <param name="Id">Its id.</param>
 /// <param name="CreatedAt">When it was created.</param>
 /// <param name="Mutations">Its changes.</param>
-public sealed record StoredTransaction(Guid Id, DateTimeOffset CreatedAt, IReadOnlyList<StoredMutation> Mutations);
+public sealed record StoredTransaction(Guid Id, DateTimeOffset CreatedAt, IReadOnlyList<StoredMutation> Mutations)
+{
+    /// <summary>See <see cref="StoredRow.IsOutdated"/>.</summary>
+    internal bool IsOutdated { get; init; }
+}
 
 /// <summary>The change of one row in a storage.</summary>
 /// <param name="Collection">The name of the collection.</param>
@@ -78,6 +88,9 @@ public sealed record StoredMutation(string Collection, MutationKind Kind, string
 
     /// <summary>With <see cref="IsConflicted"/>, the row of the server, as JSON. <see langword="null"/> when the server has none.</summary>
     public string? Server { get; init; }
+
+    /// <summary>See <see cref="StoredRow.Unreadable"/>.</summary>
+    internal Exception? Unreadable { get; init; }
 }
 
 /// <summary>The JSON of the records of a storage, without reflection.</summary>

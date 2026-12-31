@@ -28,7 +28,7 @@ The ideas come from [TanStack DB](https://tanstack.com/db/latest). The library i
 - **Optimistic writes**: `Insert`, `Update` and `Delete` show at once, are sent by your handlers, and are rolled back when the server refuses them. The switch from the optimistic row to the server row is one step, so nothing flickers.
 - **Transactions**: writes to several rows and collections that succeed or fail together, with one request if you want one, and a debouncer for text fields and sliders.
 - **Any source**: a request (`Fetch`), a server push (`IAsyncEnumerable`, so SignalR, server-sent events or gRPC), rows that stay in the app, or a source of your own.
-- **Offline**: rows are there at startup without a network, and writes wait on the device, across restarts, until the server takes them. SQLite for .NET MAUI and desktop, IndexedDB for the browser.
+- **Offline**: rows are there at startup without a network, and writes wait on the device, across restarts, until the server takes them. SQLite for .NET MAUI and desktop, IndexedDB for the browser, encrypted if you give a cipher.
 - **Conflicts**: when somebody else changed the row, merge the two, choose one, or let the user decide later. An offline edit is not lost.
 - **Blazor and native .NET MAUI**: a base component, a `KlyLive` component, and an observable list for `CollectionView`.
 - **Safe on every host**: thread-safe for Blazor Server and MAUI, no reflection, and checked with NativeAOT and trimming.

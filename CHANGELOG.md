@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Conflicts: `CollectionOptions.OnConflict` decides for a write that the server refused with 409, 412 or `MutationContext.Conflict` because somebody else changed the row. It receives a `LiveConflict<T, TKey>` with the three rows, and returns a `ConflictResolution<T>`: accept the server, force the local row, merge, or leave it to the user. In the last case the transaction is `TransactionState.Conflicted`, also after a restart, until `LiveConflict.Resolve`; `LiveCollection.Conflicts` lists them.
 - `CollectionOptions.VersionTag` and `LiveMutation.VersionTag`, the version to send in `If-Match`. A write takes the version that the write before it led to.
 - `LiveConflictException`, for a transaction with its own function.
+- `EncodedLiveStorage` and `ILiveStorageCodec`, to encrypt or compress what any storage keeps. What is already stored in clear is read, then encoded in its place. The guide has an AES-GCM codec.
 
 ### Changed
 

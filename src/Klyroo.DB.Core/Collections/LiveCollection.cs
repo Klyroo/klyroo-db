@@ -422,7 +422,7 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
         });
     }
 
-    /// <summary>Reads the stored rows, and writes back at once those that an earlier version of the app stored.</summary>
+    /// <summary>Reads the stored rows, and writes back at once those that an earlier version of the app stored, or that were stored without the codec.</summary>
     private async ValueTask ReadRowsAsync(ILiveStorage storage, List<T> rows, List<Exception> errors)
     {
         var migrated = new List<StoredRow>();
@@ -432,8 +432,8 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
         {
             try
             {
-                var row = ReadStored(stored.Json, stored.Version);
-                if (stored.Version != _options.SchemaVersion)
+                var row = stored.Unreadable is null ? ReadStored(stored.Json, stored.Version) : throw stored.Unreadable;
+                if (stored.IsOutdated || stored.Version != _options.SchemaVersion)
                 {
                     var written = ToStored(row);
                     migrated.Add(written);
@@ -1038,6 +1038,8 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
 
     void IEngineCollection.Restore(LiveTransaction transaction, StoredMutation stored)
     {
+        if (stored.Unreadable is not null)
+            throw stored.Unreadable;
         var original = Read(stored.Original);
         var modified = Read(stored.Modified);
         var row = stored.Kind == MutationKind.Delete ? original : modified;

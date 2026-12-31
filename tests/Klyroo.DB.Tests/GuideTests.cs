@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Bunit;
@@ -133,5 +135,35 @@ public sealed partial class GuideTests
         await tx.Persisted.Soon();
         Assert.Equal(("last", "last"), (api.Rows[id].Title, api.Rows[id].Text));
         await component.WaitForStateAsync(() => component.FindAll("p").Count == 0);
+    }
+
+    // ---- Encrypt what is stored: CodecTests uses it ----
+
+    /// <summary>Encrypts with AES-GCM. A payload is a random nonce, the tag, then the encrypted JSON.</summary>
+    public sealed class AesGcmCodec(byte[] key) : ILiveStorageCodec
+    {
+        private const int Nonce = 12;
+        private const int Tag = 16;
+
+        public ValueTask<byte[]> EncodeAsync(ReadOnlyMemory<byte> payload, string context, CancellationToken cancellationToken)
+        {
+            var stored = new byte[Nonce + Tag + payload.Length];
+            var nonce = stored.AsSpan(0, Nonce);
+            RandomNumberGenerator.Fill(nonce);
+            using var aes = new AesGcm(key, Tag);
+            aes.Encrypt(nonce, payload.Span, stored.AsSpan(Nonce + Tag), stored.AsSpan(Nonce, Tag), Encoding.UTF8.GetBytes(context));
+            return new(stored);
+        }
+
+        public ValueTask<byte[]> DecodeAsync(ReadOnlyMemory<byte> payload, string context, CancellationToken cancellationToken)
+        {
+            if (payload.Length < Nonce + Tag)
+                throw new CryptographicException("The payload is too short.");
+            var stored = payload.Span;
+            var json = new byte[stored.Length - Nonce - Tag];
+            using var aes = new AesGcm(key, Tag);
+            aes.Decrypt(stored[..Nonce], stored[(Nonce + Tag)..], stored.Slice(Nonce, Tag), json, Encoding.UTF8.GetBytes(context));
+            return new(json);
+        }
     }
 }

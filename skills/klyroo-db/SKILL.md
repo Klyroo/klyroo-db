@@ -15,4 +15,5 @@ description: Klyroo client database for .NET, Blazor and MAUI. Typed collections
 - For offline use, set `PersistWith` (source-generated `JsonTypeInfo`) on the collection and `LiveDbOptions.Storage`, and make the API idempotent with `m.Transaction.Id`.
 - For rows that several people edit, set `VersionTag`, send `mutation.VersionTag` in `If-Match`, and set `OnConflict` (`AcceptServer`, `ForceLocal`, `Merge`, `DeferToUser`). Show `collection.Conflicts` and call `conflict.Resolve(...)`.
 - When the shape of a stored row changes, raise `SchemaVersion` and set `MigrateRow`.
+- To encrypt what is stored, wrap the storage: `new EncodedLiveStorage(storage, codec)`, with an `ILiveStorageCodec` written in the app.
 - Register the database as scoped. A singleton is only right in an app with one user, such as .NET MAUI.

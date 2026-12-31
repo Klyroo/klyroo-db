@@ -428,6 +428,54 @@ What was stored before you set `SchemaVersion` has the version 0. The writes tha
 
 In every case, `db.BackgroundError` says it. In a collection without a server, `DiscardRows` deletes the only copy.
 
+## Encrypt what is stored
+
+An `EncodedLiveStorage` passes the content of the rows and of the waiting writes through a codec of yours, before another storage writes it. This one encrypts:
+
+```csharp
+/// <summary>Encrypts with AES-GCM. A payload is a random nonce, the tag, then the encrypted JSON.</summary>
+public sealed class AesGcmCodec(byte[] key) : ILiveStorageCodec
+{
+    private const int Nonce = 12;
+    private const int Tag = 16;
+
+    public ValueTask<byte[]> EncodeAsync(ReadOnlyMemory<byte> payload, string context, CancellationToken cancellationToken)
+    {
+        var stored = new byte[Nonce + Tag + payload.Length];
+        var nonce = stored.AsSpan(0, Nonce);
+        RandomNumberGenerator.Fill(nonce);
+        using var aes = new AesGcm(key, Tag);
+        aes.Encrypt(nonce, payload.Span, stored.AsSpan(Nonce + Tag), stored.AsSpan(Nonce, Tag), Encoding.UTF8.GetBytes(context));
+        return new(stored);
+    }
+
+    public ValueTask<byte[]> DecodeAsync(ReadOnlyMemory<byte> payload, string context, CancellationToken cancellationToken)
+    {
+        if (payload.Length < Nonce + Tag)
+            throw new CryptographicException("The payload is too short.");
+        var stored = payload.Span;
+        var json = new byte[stored.Length - Nonce - Tag];
+        using var aes = new AesGcm(key, Tag);
+        aes.Decrypt(stored[..Nonce], stored[(Nonce + Tag)..], stored.Slice(Nonce, Tag), json, Encoding.UTF8.GetBytes(context));
+        return new(json);
+    }
+}
+```
+
+```csharp
+Storage = new EncodedLiveStorage(new SqliteLiveStorage(path), new AesGcmCodec(key)),
+```
+
+The library gives the place for the cipher, and leaves the key to you. Make 32 random bytes once with `RandomNumberGenerator.GetBytes(32)`, and keep them where the platform keeps secrets: `SecureStorage` in .NET MAUI, the credential store of the system on a desktop. A key in the code of the app protects nothing.
+
+- **An app that is already installed** needs nothing more: what was stored in clear is read, then encrypted in its place. Once every device has passed by, set `AcceptsPlain = false`, so that a row added without the key is refused.
+- **What stays in clear**: the names of the collections, the keys of the rows, and the kind and date of each write. If a key says too much, give its hash with `KeyText`.
+- **A lost key** makes the rows unreadable. They come from the server again, but the writes that waited are lost to the user: [the policy](#change-the-shape-of-a-stored-row) decides what becomes of them. To change the key, let the codec try both.
+- **SQLite** can keep the old text of a row in the free pages of the file, until it uses them again. If that matters when you start to encrypt, begin with a new file once `db.PendingTransactions` is empty.
+- **In a browser**, `AesGcm` is not available. The methods of a codec are asynchronous so that yours can call the Web Crypto API. Know what it is worth there: a script that runs in the page can do what the page does.
+
+A codec that compresses has the same shape. To do both, put one storage in the other, and compress first: `new EncodedLiveStorage(new EncodedLiveStorage(sqlite, encryption), compression)`.
+
 ## Bind a native .NET MAUI list
 
 `Klyroo.DB.Core` is enough. A view gives an observable list that updates row by row, on the thread that asked for it:
