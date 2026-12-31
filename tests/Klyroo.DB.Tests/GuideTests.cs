@@ -46,6 +46,46 @@ public sealed partial class GuideTests
         Assert.Equal([new Person(1, "Ana", "Lee"), new Person(2, "Bo", "")], people.ToList());
     }
 
+    // ---- Write a query ----
+
+    public sealed record Post(int Id, IReadOnlyList<string> Tags);
+
+    public sealed record TagLine(string Tag, int Posts);
+
+    public sealed record Hit(string Kind, string Title);
+
+    [Fact]
+    public async Task Write_a_query_over_a_list_of_the_row_and_over_two_queries()
+    {
+        await using var db = new LiveDb();
+        var posts = db.AddCollection(new CollectionOptions<Post, int>("posts", p => p.Id));
+        var projects = db.AddCollection(new CollectionOptions<User, int>("projects", p => p.Id));
+        var tasks = db.AddCollection(new CollectionOptions<Todo, int>("tasks", t => t.Id));
+        var search = db.CreateParameter("a");
+        var tags = from p in posts
+                   from tag in p.Tags
+                   group p by tag into g
+                   orderby g.Count descending
+                   select new TagLine(g.Key, g.Count);
+        var found = projects.OrderBy(p => p.Name).Select(p => new Hit("Project", p.Name))
+            .Concat(tasks.Select(t => new Hit("Task", t.Title)))
+            .Where(search, (hit, text) => hit.Title.Contains(text, StringComparison.OrdinalIgnoreCase));
+        using var tagView = tags.Observe();
+        using var foundView = found.Observe();
+
+        posts.InsertRange([new(1, ["net", "db"]), new(2, ["db"])]);
+        Assert.Equal([new TagLine("db", 2), new TagLine("net", 1)], tagView.Rows);
+        posts.Update(1, p => p with { Tags = ["net"] });
+        posts.Update(2, p => p with { Tags = ["net", "db"] });
+        Assert.Equal([new TagLine("net", 2), new TagLine("db", 1)], tagView.Rows);
+
+        tasks.Insert(new(1, "Paint"));
+        projects.InsertRange([new(1, "Garden"), new(2, "Attic"), new(3, "Roof")]);
+        Assert.Equal([new Hit("Project", "Attic"), new Hit("Project", "Garden"), new Hit("Task", "Paint")], foundView.Rows);
+        search.Value = "pa";
+        Assert.Equal([new Hit("Task", "Paint")], foundView.Rows);
+    }
+
     // ---- Resolve a conflict ----
 
     public sealed record Memo(Guid Id, string Title, string Text, string Version);

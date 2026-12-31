@@ -50,7 +50,7 @@ The server did not say it: its answer needs the key in `Deletes`, or every row w
 
 - A collection is loaded whole and kept in memory. [Load only what changed](guides.md#load-only-what-changed) after the first time, split it by part, or page on the server with Klyroo.Table.
 - By default, the last write that the server accepts wins. A conflict is seen only if your API compares versions: see [Resolve a conflict](guides.md#resolve-a-conflict).
-- There is no right or full outer join, no union, and no recursive query.
+- There is no right or full outer join, and no recursive query.
 - The storages do not encrypt by themselves: see [Encrypt what is stored](guides.md#encrypt-what-is-stored).
 
 ## Questions

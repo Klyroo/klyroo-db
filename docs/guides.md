@@ -66,8 +66,22 @@ var hours = from t in db.Tasks
 
 // Tasks with their owner, if they have one.
 var all = db.Tasks.LeftJoin(db.Users, t => t.UserId, u => u.Id, (t, u) => new TaskLine(t.Id, t.Title, u?.Name ?? "Nobody"));
+
+// How many posts have each tag, for a post that holds a list of tags.
+var tags = from p in db.Posts
+           from tag in p.Tags
+           group p by tag into g
+           orderby g.Count descending
+           select new TagLine(g.Key, g.Count);
+
+// What the search finds: the projects by name, then the tasks.
+var found = db.Projects.OrderBy(p => p.Name).Select(p => new Hit("Project", p.Name))
+    .Concat(db.Tasks.Select(t => new Hit("Task", t.Title)))
+    .Where(search, (hit, text) => hit.Title.Contains(text, StringComparison.OrdinalIgnoreCase));
 ```
 
+- A second `from` reads a list that the row holds. For two collections, use `join`.
+- `Concat` needs two queries of the same type: give it to them with `select`. `Union` does the same and removes the equal rows. `search` is a [parameter](#search-and-page).
 - A group is a `LiveGroup<TKey, T>`, a read-only list, so any LINQ aggregate works on it.
 - `Where` after `GroupBy` is the `having` of SQL.
 - A `null` key joins nothing.

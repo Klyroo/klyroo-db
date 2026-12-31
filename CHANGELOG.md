@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `EncodedLiveStorage` and `ILiveStorageCodec`, to encrypt or compress what any storage keeps. What is already stored in clear is read, then encoded in its place. The guide has an AES-GCM codec.
 - `LiveParameter<T>`, from `LiveDb.CreateParameter`, for a value that queries follow: `Where`, `Skip` and `Take` have an overload that takes one. When it is set, the views go to the new rows in one step, and stay the same views.
 - Live values: `LiveQuery<T>.LiveCount`, `LiveAny`, `LiveSum` and `LiveFirst` give a `LiveScalar<T>`, which `Observe` turns into a `LiveValue<T>`. `LiveComponentBase` and `LiveScope` observe them too.
+- `LiveQuery<T>.Concat`, `Union` and `SelectMany`, the second `from` of a query over a list that the row holds.
 - `DeltaCollectionOptions<T, TKey>`, a collection that asks its server for what changed since a cursor (`FetchChanges`, `SyncBatch.Cursor`). The cursor is kept in the storage with the rows, so an app that starts again asks only for what it missed.
 
 ### Changed

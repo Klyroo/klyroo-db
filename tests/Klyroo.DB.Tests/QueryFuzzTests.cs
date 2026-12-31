@@ -65,6 +65,24 @@ public class QueryFuzzTests
                       group r by r.City into g
                       orderby g.Sum(r => r.Amount) descending, g.Key
                       select $"{g.Key}:{g.Sum(r => r.Amount)}"),
+            ["concat of two orders"] = (
+            (o, c) => o.Where(x => x.Amount > 30).OrderByDescending(x => x.Amount).Select(x => $"{x.Tag}{x.Amount}").Concat(c.OrderBy(y => y.City).Select(y => $"{y.City}{y.Id}")),
+            (o, c) => o.Where(x => x.Amount > 30).OrderByDescending(x => x.Amount).Select(x => $"{x.Tag}{x.Amount}").Concat(c.OrderBy(y => y.City).Select(y => $"{y.City}{y.Id}"))),
+            ["concat with itself, three times, then page"] = (
+            (o, c) => o.Concat(o.OrderBy(x => x.Amount)).Concat(o.Where(x => x.Amount > 50)).Skip(4).Take(30).Select(x => $"{x.Id}:{x.Amount}"),
+            (o, c) => o.Concat(o.OrderBy(x => x.Amount)).Concat(o.Where(x => x.Amount > 50)).Skip(4).Take(30).Select(x => $"{x.Id}:{x.Amount}")),
+            ["concat then order"] = (
+            (o, c) => o.Select(x => (x.Tag, x.Id)).Concat(c.Select(y => (Tag: y.City ?? "", y.Id))).OrderBy(x => x.Tag).Select(x => $"{x}"),
+            (o, c) => o.Select(x => (x.Tag, x.Id)).Concat(c.Select(y => (Tag: y.City ?? "", y.Id))).OrderBy(x => x.Tag).Select(x => $"{x}")),
+            ["union"] = (
+            (o, c) => o.OrderBy(x => x.Amount).Select(x => x.Tag).Union(c.Select(y => y.City ?? "none")),
+            (o, c) => o.OrderBy(x => x.Amount).Select(x => x.Tag).Union(c.Select(y => y.City ?? "none"))),
+            ["from in a list of the row"] = (
+            (o, _) => from x in o orderby x.Tag from n in Enumerable.Range(x.Amount, x.Amount % 4) where n % 3 != 0 select $"{x.Id}:{n}",
+            (o, _) => from x in o orderby x.Tag from n in Enumerable.Range(x.Amount, x.Amount % 4) where n % 3 != 0 select $"{x.Id}:{n}"),
+            ["select many of a group"] = (
+            (o, _) => o.GroupBy(x => x.Tag).OrderByDescending(g => g.Key).SelectMany(g => g.Take(2)).Select(x => $"{x.Tag}:{x.Id}"),
+            (o, _) => o.GroupBy(x => x.Tag).OrderByDescending(g => g.Key).SelectMany(g => g.Take(2)).Select(x => $"{x.Tag}:{x.Id}")),
             ["count"] = (
             (o, _) => o.Where(x => x.Amount > 50).LiveCount().Query.Select(n => $"{n}"),
             (o, _) => [$"{o.Count(x => x.Amount > 50)}"]),

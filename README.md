@@ -24,7 +24,7 @@ The ideas come from [TanStack DB](https://tanstack.com/db/latest). The library i
 
 ## Features
 
-- **Live LINQ queries**: `where`, `select`, `join`, `join ... into`, `LeftJoin`, `group by`, `orderby`, `Distinct`, `Skip` and `Take`, in the C# query syntax or with methods. A change updates the rows it concerns; the query does not run again. So do a search and a page (`LiveParameter`), a count and a sum (`LiveCount`, `LiveSum`).
+- **Live LINQ queries**: `where`, `select`, `join`, `join ... into`, `LeftJoin`, `group by`, `orderby`, `Distinct`, `Concat`, `Union`, `SelectMany`, `Skip` and `Take`, in the C# query syntax or with methods. A change updates the rows it concerns; the query does not run again. So do a search and a page (`LiveParameter`), a count and a sum (`LiveCount`, `LiveSum`).
 - **Optimistic writes**: `Insert`, `Update` and `Delete` show at once, are sent by your handlers, and are rolled back when the server refuses them. The switch from the optimistic row to the server row is one step, so nothing flickers.
 - **Transactions**: writes to several rows and collections that succeed or fail together, with one request if you want one, and a debouncer for text fields and sliders.
 - **Any source**: a request (`Fetch`), a request for what changed since the last one (`FetchChanges`), a server push (`IAsyncEnumerable`, so SignalR, server-sent events or gRPC), rows that stay in the app, or a source of your own.

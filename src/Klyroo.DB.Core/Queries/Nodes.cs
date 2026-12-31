@@ -179,6 +179,63 @@ internal sealed class MapNode<TIn, TOut>(Node<TIn> input, Func<Row<TIn>, Row<TOu
     }
 }
 
+/// <summary>The identity of a row in two queries that follow each other: the same row can be in both.</summary>
+internal sealed record SideKey(bool IsSecond, object Key);
+
+/// <summary><c>Concat</c>.</summary>
+internal sealed class ConcatNode<T>(Node<T> first, Node<T> second) : Node<T>
+{
+    // A row that goes away is named by the one that was sent.
+    private readonly Output<T> _output = new();
+
+    public override IReadOnlyList<Delta<T>> Evaluate(Tick tick)
+    {
+        Apply(first.Evaluate(tick), isSecond: false);
+        Apply(second.Evaluate(tick), isSecond: true);
+        return _output.Flush();
+    }
+
+    private void Apply(IReadOnlyList<Delta<T>> changes, bool isSecond)
+    {
+        foreach (var (old, @new) in changes)
+        {
+            if (@new is null)
+                _output.Remove(new SideKey(isSecond, old!.Key));
+            else
+                _output.Set(new(new SideKey(isSecond, @new.Key), @new.Value, new SideSortKey(isSecond, @new.Sort), new(new Position(isSecond ? 1 : 0), @new.Position)));
+        }
+    }
+}
+
+/// <summary><c>SelectMany</c>: the elements of a list that each row holds. An element is known by its row and its index.</summary>
+internal sealed class SelectManyNode<T, TElement, TResult>(Node<T> input, Func<T, IEnumerable<TElement>> elements, Func<T, TElement, TResult> select) : Node<TResult>
+{
+    private readonly Dictionary<object, int> _counts = [];
+    private readonly Output<TResult> _output = new();
+
+    public override IReadOnlyList<Delta<TResult>> Evaluate(Tick tick)
+    {
+        foreach (var (old, @new) in input.Evaluate(tick))
+        {
+            var key = (old ?? @new)!.Key;
+            _counts.Remove(key, out var before);
+            var count = 0;
+            if (@new is not null)
+            {
+                foreach (var element in elements(@new.Value))
+                {
+                    _output.Set(new(new PairKey(key, count), select(@new.Value, element), @new.Sort, new(@new.Position, new Position(count))));
+                    count++;
+                }
+                _counts[key] = count;
+            }
+            for (var index = count; index < before; index++)
+                _output.Remove(new PairKey(key, index));
+        }
+        return _output.Flush();
+    }
+}
+
 /// <summary>The rows of one side of a join, by row and by join value. A null join value matches nothing, as in SQL and in LINQ.</summary>
 internal sealed class JoinSide<T, TKey>(Func<T, TKey> keySelector)
 {

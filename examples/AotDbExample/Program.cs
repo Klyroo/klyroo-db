@@ -61,6 +61,11 @@ try
         search.Value = "B";
         Check("parameter", ["Buy milk", "Call Bo"], view.Rows.Order(StringComparer.Ordinal).ToArray());
         Check("live values", [2m, 2m], [count.Value, users.Value]);
+
+        // Two queries one after the other, and the elements of a row: here, the words of a title.
+        var words = from t in db.Todos.OrderBy(t => t.Title) from word in t.Title.Split(' ') select word;
+        using var both = db.Todos.OrderByDescending(t => t.Title).Select(t => t.Title).Concat(words).Union(words).Observe();
+        Check("concat and select many", ["Rest", "Call Bo", "Buy milk", "Buy", "milk", "Call", "Bo"], both.Rows);
     }
 
     // An encrypted storage over the same file, a new version of the rows, changes since a cursor, and a write in conflict that waits for the user.

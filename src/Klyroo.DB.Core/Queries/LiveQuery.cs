@@ -159,6 +159,41 @@ public abstract class LiveQuery<T>
         new Pipeline<T>(Db, Sources, () => new GroupNode<T, T, T>(
             CreateNode(), row => row, (key, rows, _) => new(new Boxed<T>(key), rows[0].Value, rows[0].Sort, rows[0].Position)));
 
+    /// <summary>Puts the rows of another query after those of this one. A row that is in both comes twice.</summary>
+    /// <param name="second">The other query, of the same database.</param>
+    /// <returns>The query: the rows of this one in their order, then those of the other in theirs.</returns>
+    /// <exception cref="ArgumentException"><paramref name="second"/> belongs to another database.</exception>
+    public LiveQuery<T> Concat(LiveQuery<T> second) =>
+        new Pipeline<T>(Db, SourcesWith(second), () => new ConcatNode<T>(CreateNode(), second.CreateNode()));
+
+    /// <summary>Like <see cref="Concat"/>, and keeps one row of each set of equal rows.</summary>
+    /// <param name="second">The other query, of the same database.</param>
+    /// <returns>The query.</returns>
+    /// <exception cref="ArgumentException"><paramref name="second"/> belongs to another database.</exception>
+    public LiveQuery<T> Union(LiveQuery<T> second) => Concat(second).Distinct();
+
+    /// <summary>Gives one row per element of a list that each row holds: <c>posts.SelectMany(p =&gt; p.Tags)</c>.</summary>
+    /// <typeparam name="TResult">The type of the elements.</typeparam>
+    /// <param name="selector">The list of a row.</param>
+    /// <returns>The query, in the order of this one, then of each list.</returns>
+    public LiveQuery<TResult> SelectMany<TResult>(Func<T, IEnumerable<TResult>> selector) => SelectMany(selector, (_, element) => element);
+
+    /// <summary>
+    /// Pairs each row with the elements of a list that it holds: <c>from p in posts from tag in p.Tags select …</c>. To pair the rows of two collections, use
+    /// <c>Join</c>.
+    /// </summary>
+    /// <typeparam name="TElement">The type of the elements.</typeparam>
+    /// <typeparam name="TResult">The type of the result.</typeparam>
+    /// <param name="collectionSelector">The list of a row.</param>
+    /// <param name="resultSelector">Computes the result from a row and an element.</param>
+    /// <returns>The query, in the order of this one, then of each list.</returns>
+    public LiveQuery<TResult> SelectMany<TElement, TResult>(Func<T, IEnumerable<TElement>> collectionSelector, Func<T, TElement, TResult> resultSelector)
+    {
+        ArgumentNullException.ThrowIfNull(collectionSelector);
+        ArgumentNullException.ThrowIfNull(resultSelector);
+        return new Pipeline<TResult>(Db, Sources, () => new SelectManyNode<T, TElement, TResult>(CreateNode(), collectionSelector, resultSelector));
+    }
+
     /// <summary>Sorts the rows by a value, smallest first. It replaces an earlier order; add a second criterion with <c>ThenBy</c>.</summary>
     /// <typeparam name="TValue">The type of the value.</typeparam>
     /// <param name="keySelector">The value of a row.</param>
@@ -282,7 +317,7 @@ public abstract class LiveQuery<T>
     {
         ArgumentNullException.ThrowIfNull(inner);
         if (!ReferenceEquals(inner.Db, Db))
-            throw new ArgumentException("A query cannot join collections of two databases. Add both collections to the same LiveDb.", nameof(inner));
+            throw new ArgumentException("A query cannot use collections of two databases. Add both collections to the same LiveDb.", nameof(inner));
         return [.. Sources.Union(inner.Sources)];
     }
 }

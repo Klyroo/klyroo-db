@@ -98,6 +98,8 @@ public class QueryTests
         using var other = new LiveDb();
         var users = other.AddCollection(new CollectionOptions<User, int>("users", u => u.Id));
         Assert.Throws<ArgumentException>(() => _todos.Join(users, t => t.UserId, u => u.Id, (t, u) => t));
+        Assert.Throws<ArgumentException>(() => _users.Concat(users));
+        Assert.Throws<ArgumentException>(() => _users.Union(users));
     }
 
     [Fact]
