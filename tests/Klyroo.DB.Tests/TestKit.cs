@@ -78,6 +78,15 @@ internal sealed class ManualTime : TimeProvider
     }
 }
 
+/// <summary>The real clock, with delays a thousand times shorter: several failures in a row do not make a test wait for seconds.</summary>
+internal sealed class ShortDelays : TimeProvider
+{
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+        base.CreateTimer(callback, state, Shorten(dueTime), Shorten(period));
+
+    private static TimeSpan Shorten(TimeSpan delay) => delay > TimeSpan.Zero ? delay / 1000 : delay;
+}
+
 /// <summary>A server with one table. Requests can be held, to order them by hand.</summary>
 internal sealed class FakeServer
 {

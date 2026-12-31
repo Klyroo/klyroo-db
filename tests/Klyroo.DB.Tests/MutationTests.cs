@@ -145,6 +145,29 @@ public class MutationTests
     }
 
     [Fact]
+    public async Task An_open_transaction_ends_with_the_insert_that_it_depends_on()
+    {
+        var refuse = new TaskCompletionSource();
+        var server = new FakeServer { Before = r => r.StartsWith("Insert", StringComparison.Ordinal) ? refuse.Task : Task.CompletedTask };
+        var todos = _db.AddCollection(server.Collection());
+        await todos.PreloadAsync(Wait.Token).Soon();
+        var insert = todos.Insert(new(1, "a"));
+        using var transaction = _db.BeginTransaction();
+        todos.Update(1, t => t with { Done = true }, transaction);
+        refuse.SetException(new InvalidOperationException("no"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => insert.Persisted.Soon());
+
+        Assert.Equal(TransactionState.Failed, transaction.State);
+        // Neither a new write nor the commit is lost in silence: both say why.
+        var write = Assert.Throws<InvalidOperationException>(() => todos.Insert(new(2, "b"), transaction));
+        Assert.IsType<DependentTransactionException>(write.InnerException);
+        var commit = Assert.Throws<InvalidOperationException>(() => { _ = transaction.CommitAsync(); });
+        Assert.IsType<DependentTransactionException>(commit.InnerException);
+        Assert.Empty(server.Log);
+        Assert.Equal(0, todos.Count);
+    }
+
+    [Fact]
     public async Task Confirm_avoids_the_request_and_can_change_the_key()
     {
         var server = new FakeServer();

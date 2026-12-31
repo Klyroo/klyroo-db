@@ -34,7 +34,7 @@ public class ChaosTests
         var next = 100;
         for (var run = 0; run < 3; run++)
         {
-            await using var db = new LiveDb(new() { Storage = durable ? storage : null, MaxRetryDelay = TimeSpan.FromMilliseconds(1) });
+            await using var db = new LiveDb(new() { Storage = durable ? storage : null, TimeProvider = new ShortDelays() });
             var errors = new List<Exception>();
             db.BackgroundError += (_, e) => { lock (errors) errors.Add(e); };
             var todos = db.AddCollection(server.Collection(retries: 50, persist: true));
@@ -64,9 +64,13 @@ public class ChaosTests
                     case 5 when rows.Count > 2:
                         using (var tx = db.BeginTransaction())
                         {
-                            Try(() => todos.Update(rows[pick % rows.Count].Id, t => t with { Title = $"t{pick}" }, tx));
-                            Try(() => todos.Insert(new(next++, "m"), tx));
-                            _ = tx.CommitAsync();
+                            Try(() => todos.Update(rows[pick % rows.Count].Id, t => t with { Title = $"t{pick}" }, tx), tx);
+                            Try(() => todos.Insert(new(next++, "m"), tx), tx);
+                            Try(() =>
+                            {
+                                _ = tx.CommitAsync();
+                                return tx;
+                            }, tx);
                         }
                         break;
                     default:
@@ -86,14 +90,17 @@ public class ChaosTests
         }
         Assert.Empty(storage.Transactions);
 
-        // A refresh can remove the row between the read and the write.
-        void Try(Func<LiveTransaction> write)
+        // Between two steps, a refresh can remove the row, and the refusal of an insert can end an open transaction that changed the inserted row.
+        void Try(Func<LiveTransaction> write, LiveTransaction? open = null)
         {
             try
             {
                 transactions.Add(write());
             }
             catch (KeyNotFoundException)
+            {
+            }
+            catch (InvalidOperationException) when (open is { State: TransactionState.Failed, Error: DependentTransactionException })
             {
             }
         }
