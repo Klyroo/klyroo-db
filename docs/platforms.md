@@ -31,7 +31,7 @@ The unit tests of this repository run on plain .NET. It builds no MAUI app, so c
 
 ## Browsers
 
-`BrowserLiveStorage` uses IndexedDB, and the Web Locks API to share the outbox between tabs: a waiting write belongs to the tab that made it, and the next tab to open or to become visible takes the writes of a tab that is gone. Every browser that Blazor supports has both. Web Locks need HTTPS or `localhost`; on plain HTTP, two tabs open at once could send the same write twice.
+`BrowserLiveStorage` uses IndexedDB, and the Web Locks API to share the outbox between tabs: a waiting write belongs to the tab that made it, and the next tab to open or to become visible takes the writes of a tab that is gone. With `KlyDbConnection`, a tab that is already open takes them at once. Every browser that Blazor supports has both. Web Locks need HTTPS or `localhost`; on plain HTTP, two tabs open at once could send the same write twice.
 
 A browser can delete the data of a site that is not used for a long time. Ask for `navigator.storage.persist()` if waiting writes matter to you.
 

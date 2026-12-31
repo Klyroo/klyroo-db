@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- In a browser, a write that waited when the user left the page was not sent, nor shown, until the page was hidden and shown again. The browser can keep the page that was left for its Back button, and the new page took it for another open tab. With `KlyDbConnection` in the layout, the writes of a tab now move to another one as soon as the first is gone.
 - After a restart, the refusal of a write before the rows were loaded also gave up the later writes of the same row.
 
 ## [0.1.0-preview.4]
