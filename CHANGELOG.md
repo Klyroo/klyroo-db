@@ -7,7 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-First version of the library.
+## [0.1.0-preview.4]
+
+The first release. It has the version of the other Klyroo packages.
 
 ### Added
 
