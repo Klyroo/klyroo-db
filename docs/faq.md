@@ -12,7 +12,7 @@ Two answers of the server with the same content are not equal. Use a `record`; i
 
 **The view does not follow my search box**
 
-A query reads the variables it captures when a row changes, not when the variable does. Observe another query: see [Change a query when a value changes](guides.md#change-a-query-when-a-value-changes).
+A query reads the variables it captures when a row changes, not when the variable does. Put the text in a `LiveParameter`: see [Search and page](guides.md#search-and-page).
 
 **`KlyLive` starts again at each render**
 
@@ -42,9 +42,13 @@ An update of the package changed the file, then an older one opened it. An updat
 
 `BrowserLiveStorage` needs JavaScript. Set the storage in the WebAssembly project only.
 
+**A row deleted on the server stays in a `DeltaCollectionOptions` collection**
+
+The server did not say it: its answer needs the key in `Deletes`, or every row with `IsSnapshot`.
+
 ## Limitations
 
-- A collection is loaded whole and kept in memory. Split it by part, or page on the server with Klyroo.Table.
+- A collection is loaded whole and kept in memory. [Load only what changed](guides.md#load-only-what-changed) after the first time, split it by part, or page on the server with Klyroo.Table.
 - By default, the last write that the server accepts wins. A conflict is seen only if your API compares versions: see [Resolve a conflict](guides.md#resolve-a-conflict).
 - There is no right or full outer join, no union, and no recursive query.
 - The storages do not encrypt by themselves: see [Encrypt what is stored](guides.md#encrypt-what-is-stored).

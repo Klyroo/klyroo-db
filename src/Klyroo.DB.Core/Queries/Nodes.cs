@@ -1,12 +1,14 @@
+using System.Numerics;
+
 namespace Klyroo.DB;
 
 /// <summary>
-/// One committed change of the database: the rows that changed, per collection. Every view evaluates its own tree of nodes once per tick, so a view
+/// One committed change of the database: the rows that changed, per collection, and the parameters that changed. Every view evaluates its own tree of nodes once per tick, so a view
 /// never shows a state where one side of a join has moved and the other has not.
 /// </summary>
 internal sealed class Tick
 {
-    private readonly Dictionary<IEngineCollection, object> _changes = [];
+    private readonly Dictionary<IEngineInput, object> _changes = [];
 
     private Tick(bool isInitial) => IsInitial = isInitial;
 
@@ -17,9 +19,7 @@ internal sealed class Tick
 
     public bool IsInitial { get; }
 
-    public IEnumerable<IEngineCollection> Collections => _changes.Keys;
-
-    public bool Touches(IReadOnlyList<IEngineCollection> sources)
+    public bool Touches(IReadOnlyList<IEngineInput> sources)
     {
         foreach (var source in sources)
         {
@@ -28,6 +28,10 @@ internal sealed class Tick
         }
         return false;
     }
+
+    public bool Contains(IEngineInput input) => _changes.ContainsKey(input);
+
+    public void Set(IEngineInput parameter) => _changes[parameter] = parameter;
 
     public void Set<T>(IEngineCollection collection, List<Delta<T>> changes) => _changes[collection] = changes;
 
@@ -112,6 +116,48 @@ internal sealed class WhereNode<T>(Node<T> input, Func<T, bool> predicate) : Nod
                 result.Add(new(before ? old : null, after ? @new : null));
         }
         return result;
+    }
+}
+
+/// <summary>A <c>where</c> that depends on a parameter. It keeps every row of its input, to choose again among them when the parameter changes.</summary>
+internal sealed class WhereNode<T, TValue>(Node<T> input, LiveParameter<TValue> parameter, Func<T, TValue, bool> predicate) : Node<T>
+{
+    private readonly Dictionary<object, Row<T>> _rows = [];
+    private readonly Output<T> _output = new();
+
+    public override IReadOnlyList<Delta<T>> Evaluate(Tick tick)
+    {
+        var changes = input.Evaluate(tick);
+        var all = tick.Contains(parameter);
+        if (changes.Count == 0 && !all)
+            return changes;
+        var value = parameter.Value;
+        foreach (var (old, @new) in changes)
+        {
+            if (@new is null)
+            {
+                _rows.Remove(old!.Key);
+                _output.Remove(old.Key);
+                continue;
+            }
+            _rows[@new.Key] = @new;
+            if (!all)
+                Choose(@new);
+        }
+        if (all)
+        {
+            foreach (var row in _rows.Values)
+                Choose(row);
+        }
+        return _output.Flush();
+
+        void Choose(Row<T> row)
+        {
+            if (predicate(row.Value, value))
+                _output.Set(row);
+            else
+                _output.Remove(row.Key);
+        }
     }
 }
 
@@ -358,20 +404,23 @@ internal sealed class GroupNode<T, TKey, TResult>(
     }
 }
 
-/// <summary><c>Skip</c> and <c>Take</c>.</summary>
-internal sealed class WindowNode<T>(Node<T> input, int skip, int? take) : Node<T>
+/// <summary><c>Skip</c> and <c>Take</c>. The two numbers can come from a parameter.</summary>
+internal sealed class WindowNode<T>(Node<T> input, Func<int> skip, Func<int>? take) : Node<T>
 {
     private readonly SortedRows<T> _rows = new();
     private Row<T>[] _window = [];
+    private (int Skip, int? Take) _bounds;
 
     public override IReadOnlyList<Delta<T>> Evaluate(Tick tick)
     {
         var changes = input.Evaluate(tick);
-        if (changes.Count == 0)
+        var bounds = (skip(), take?.Invoke());
+        if (changes.Count == 0 && bounds == _bounds)
             return changes;
+        _bounds = bounds;
         _rows.Apply(changes);
         var before = _window;
-        _window = _rows.Slice(skip, take);
+        _window = _rows.Slice(bounds.Item1, bounds.Item2);
 
         var gone = new Dictionary<object, Row<T>>(before.Length);
         foreach (var row in before)
@@ -386,5 +435,61 @@ internal sealed class WindowNode<T>(Node<T> input, int skip, int? take) : Node<T
         foreach (var row in gone.Values)
             result.Add(new(row, null));
         return result;
+    }
+}
+
+/// <summary>One value computed from the changes of the rows. Its result is always one row, also when the input has none.</summary>
+internal sealed class ScalarNode<T, TResult>(Node<T> input, Func<IReadOnlyList<Delta<T>>, TResult> compute) : Node<TResult>
+{
+    private static readonly Position _position = new(0);
+
+    private Row<TResult>? _row;
+
+    public override IReadOnlyList<Delta<TResult>> Evaluate(Tick tick)
+    {
+        var changes = input.Evaluate(tick);
+        if (changes.Count == 0 && _row is not null)
+            return [];
+        var before = _row;
+        var after = new Row<TResult>(this, compute(changes), null, _position);
+        if (before is not null && before.IsSameAs(after))
+            return [];
+        _row = after;
+        return [new(before, after)];
+    }
+}
+
+/// <summary>A sum, with the value that each row last gave: a row that goes away takes away what it had brought.</summary>
+internal sealed class Sum<T, TValue>(Func<T, TValue> selector) where TValue : INumberBase<TValue>
+{
+    // To subtract what was added gives the same total with integers only: a double drifts and never forgets a NaN, and a decimal keeps the zeros of 1.10 - 1.10.
+    // With the others, the kept values are added again.
+    private static readonly bool _isExact = TValue.Zero is int or long or short or sbyte or byte or uint or ulong or ushort or nint or nuint or BigInteger or Int128 or UInt128;
+
+    private readonly Dictionary<object, TValue> _values = [];
+    private TValue _total = TValue.Zero;
+
+    public TValue Apply(IReadOnlyList<Delta<T>> changes)
+    {
+        foreach (var (old, _) in changes)
+        {
+            if (old is not null && _values.Remove(old.Key, out var value) && _isExact)
+                _total = checked(_total - value);
+        }
+        foreach (var (_, @new) in changes)
+        {
+            if (@new is null)
+                continue;
+            var value = selector(@new.Value);
+            _values.Add(@new.Key, value);
+            if (_isExact)
+                _total = checked(_total + value);
+        }
+        if (_isExact)
+            return _total;
+        var total = TValue.Zero;
+        foreach (var value in _values.Values)
+            total = checked(total + value);
+        return total;
     }
 }

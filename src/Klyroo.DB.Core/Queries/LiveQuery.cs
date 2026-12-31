@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace Klyroo.DB;
 
 /// <summary>
@@ -7,8 +9,8 @@ namespace Klyroo.DB;
 /// </summary>
 /// <remarks>
 /// The lambdas are compiled delegates, never expression trees, so a query runs under NativeAOT. They run again when a row changes, on any thread and
-/// inside the lock of the database: keep them pure and fast. A variable they capture is read when a row changes, not when the variable does; to filter by
-/// another value, observe another query.
+/// inside the lock of the database: keep them pure and fast. A variable they capture is read when a row changes, not when the variable does: for a value that
+/// changes, use a <see cref="LiveParameter{T}"/>.
 /// </remarks>
 /// <typeparam name="T">The type of the rows.</typeparam>
 public abstract class LiveQuery<T>
@@ -18,7 +20,7 @@ public abstract class LiveQuery<T>
     /// <summary>The database the query reads.</summary>
     public LiveDb Db { get; }
 
-    internal abstract IReadOnlyList<IEngineCollection> Sources { get; }
+    internal abstract IReadOnlyList<IEngineInput> Sources { get; }
 
     /// <summary>Creates the operators of a new view.</summary>
     internal abstract Node<T> CreateNode();
@@ -39,6 +41,21 @@ public abstract class LiveQuery<T>
     {
         ArgumentNullException.ThrowIfNull(predicate);
         return new Pipeline<T>(Db, Sources, () => new WhereNode<T>(CreateNode(), predicate));
+    }
+
+    /// <summary>
+    /// Keeps the rows that match a condition on a value that changes: <c>Where(search, (t, text) =&gt; t.Title.Contains(text))</c>. When the parameter changes, the
+    /// condition runs again on the rows of this query, and the view goes to the new result in one step.
+    /// </summary>
+    /// <typeparam name="TValue">The type of the parameter.</typeparam>
+    /// <param name="parameter">The parameter, of the same database.</param>
+    /// <param name="predicate">The condition. It receives a row and the value of the parameter.</param>
+    /// <returns>The query.</returns>
+    /// <exception cref="ArgumentException"><paramref name="parameter"/> belongs to another database.</exception>
+    public LiveQuery<T> Where<TValue>(LiveParameter<TValue> parameter, Func<T, TValue, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        return new Pipeline<T>(Db, SourcesWith(parameter), () => new WhereNode<T, TValue>(CreateNode(), parameter, predicate));
     }
 
     /// <summary>Turns each row into another value. A change that gives an equal value goes no further, so a narrow record avoids useless renders.</summary>
@@ -164,8 +181,17 @@ public abstract class LiveQuery<T>
     public LiveQuery<T> Skip(int count)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
-        return new Window<T>(this, count, null);
+        return new Window<T>(this, Sources, () => count, null);
     }
+
+    /// <summary>Leaves out the first rows, as many as a value that changes says: <c>Skip(page, p =&gt; p * 20)</c>.</summary>
+    /// <typeparam name="TValue">The type of the parameter.</typeparam>
+    /// <param name="parameter">The parameter, of the same database.</param>
+    /// <param name="count">The number of rows to leave out. A negative number is 0.</param>
+    /// <returns>The query.</returns>
+    /// <exception cref="ArgumentException"><paramref name="parameter"/> belongs to another database.</exception>
+    public LiveQuery<T> Skip<TValue>(LiveParameter<TValue> parameter, Func<TValue, int> count) =>
+        new Window<T>(this, SourcesWith(parameter), Read(parameter, count), null);
 
     /// <summary>Keeps the first rows. When one of them goes away, the next row takes the free place.</summary>
     /// <param name="count">The largest number of rows.</param>
@@ -173,10 +199,86 @@ public abstract class LiveQuery<T>
     public LiveQuery<T> Take(int count)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
-        return this is Window<T> { TakeCount: null } window ? new Window<T>(window.Input, window.SkipCount, count) : new Window<T>(this, 0, count);
+        return Take(Sources, () => count);
     }
 
-    private IReadOnlyList<IEngineCollection> SourcesWith<TInner>(LiveQuery<TInner> inner)
+    /// <summary>Keeps the first rows, as many as a value that changes says: <c>Take(shown, n =&gt; n)</c> for a "show more" button.</summary>
+    /// <typeparam name="TValue">The type of the parameter.</typeparam>
+    /// <param name="parameter">The parameter, of the same database.</param>
+    /// <param name="count">The largest number of rows. A negative number is 0.</param>
+    /// <returns>The query.</returns>
+    /// <exception cref="ArgumentException"><paramref name="parameter"/> belongs to another database.</exception>
+    public LiveQuery<T> Take<TValue>(LiveParameter<TValue> parameter, Func<TValue, int> count) => Take(SourcesWith(parameter), Read(parameter, count));
+
+    /// <summary>The number of rows, as a live value.</summary>
+    /// <returns>The value. Call <see cref="LiveScalar{T}.Observe"/>.</returns>
+    public LiveScalar<int> LiveCount() => Scalar<int>(() =>
+    {
+        var count = 0;
+        return changes => count += Added(changes);
+    });
+
+    /// <summary>Whether there is a row, as a live value. Unlike <see cref="LiveCount"/>, it does not change with each row.</summary>
+    /// <returns>The value. Call <see cref="LiveScalar{T}.Observe"/>.</returns>
+    public LiveScalar<bool> LiveAny() => Scalar<bool>(() =>
+    {
+        var count = 0;
+        return changes => (count += Added(changes)) > 0;
+    });
+
+    /// <summary>The sum of a value of the rows, as a live value.</summary>
+    /// <typeparam name="TValue">The type of the value: <see cref="int"/>, <see cref="decimal"/>, <see cref="double"/> or any other number.</typeparam>
+    /// <param name="selector">The value of a row. For a value that can be null, choose what it counts for: <c>t =&gt; t.Hours ?? 0</c>.</param>
+    /// <returns>The value, 0 without a row. Call <see cref="LiveScalar{T}.Observe"/>.</returns>
+    /// <remarks>A sum that is too large for the type is an error of the value, as it is in LINQ. The order in which a <see cref="double"/> is added can differ from LINQ.</remarks>
+    public LiveScalar<TValue> LiveSum<TValue>(Func<T, TValue> selector) where TValue : INumberBase<TValue>
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return Scalar<TValue>(() => new Sum<T, TValue>(selector).Apply);
+    }
+
+    /// <summary>The first row in the order of the query, as a live value: <c>orders.OrderByDescending(o =&gt; o.Date).LiveFirst()</c> is the last order.</summary>
+    /// <returns>The value, which is the default one without a row. Call <see cref="LiveScalar{T}.Observe"/>.</returns>
+    public LiveScalar<T?> LiveFirst() => Scalar<T?>(() =>
+    {
+        var rows = new SortedRows<T>();
+        return changes =>
+        {
+            rows.Apply(changes);
+            return rows.Count == 0 ? default : rows[0].Value;
+        };
+    });
+
+    private static int Added(IReadOnlyList<Delta<T>> changes)
+    {
+        var added = 0;
+        foreach (var (old, @new) in changes)
+            added += (@new is null ? 0 : 1) - (old is null ? 0 : 1);
+        return added;
+    }
+
+    /// <param name="create">Creates what computes the value of one view. It keeps what it needs from a change to the next.</param>
+    private LiveScalar<TResult> Scalar<TResult>(Func<Func<IReadOnlyList<Delta<T>>, TResult>> create) =>
+        new(new Pipeline<TResult>(Db, Sources, () => new ScalarNode<T, TResult>(CreateNode(), create())));
+
+    private Window<T> Take(IReadOnlyList<IEngineInput> sources, Func<int> count) =>
+        this is Window<T> { TakeCount: null } window ? new(window.Input, sources, window.SkipCount, count) : new(this, sources, () => 0, count);
+
+    private static Func<int> Read<TValue>(LiveParameter<TValue> parameter, Func<TValue, int> count)
+    {
+        ArgumentNullException.ThrowIfNull(count);
+        return () => Math.Max(0, count(parameter.Value));
+    }
+
+    private IReadOnlyList<IEngineInput> SourcesWith<TValue>(LiveParameter<TValue> parameter)
+    {
+        ArgumentNullException.ThrowIfNull(parameter);
+        if (!ReferenceEquals(parameter.Db, Db))
+            throw new ArgumentException("A query cannot use the parameter of another database. Create it with CreateParameter of the same LiveDb.", nameof(parameter));
+        return [.. Sources.Union([parameter])];
+    }
+
+    private IReadOnlyList<IEngineInput> SourcesWith<TInner>(LiveQuery<TInner> inner)
     {
         ArgumentNullException.ThrowIfNull(inner);
         if (!ReferenceEquals(inner.Db, Db))
@@ -194,7 +296,7 @@ public sealed class OrderedLiveQuery<T> : LiveQuery<T>
 
     internal OrderedLiveQuery(LiveQuery<T> input, Func<T, SortKey?, SortKey> sort) : base(input.Db) => (_input, _sort) = (input, sort);
 
-    internal override IReadOnlyList<IEngineCollection> Sources => _input.Sources;
+    internal override IReadOnlyList<IEngineInput> Sources => _input.Sources;
 
     /// <summary>Sorts the rows that are equal so far by another value, smallest first.</summary>
     /// <typeparam name="TValue">The type of the value.</typeparam>
@@ -230,23 +332,23 @@ public sealed class OrderedLiveQuery<T> : LiveQuery<T>
 }
 
 /// <summary>A query made of operators.</summary>
-internal sealed class Pipeline<T>(LiveDb db, IReadOnlyList<IEngineCollection> sources, Func<Node<T>> create) : LiveQuery<T>(db)
+internal sealed class Pipeline<T>(LiveDb db, IReadOnlyList<IEngineInput> sources, Func<Node<T>> create) : LiveQuery<T>(db)
 {
-    internal override IReadOnlyList<IEngineCollection> Sources => sources;
+    internal override IReadOnlyList<IEngineInput> Sources => sources;
 
     internal override Node<T> CreateNode() => create();
 }
 
 /// <summary><c>Skip</c> and <c>Take</c>, joined in one operator when they follow each other.</summary>
-internal sealed class Window<T>(LiveQuery<T> input, int skip, int? take) : LiveQuery<T>(input.Db)
+internal sealed class Window<T>(LiveQuery<T> input, IReadOnlyList<IEngineInput> sources, Func<int> skip, Func<int>? take) : LiveQuery<T>(input.Db)
 {
     public LiveQuery<T> Input => input;
 
-    public int SkipCount => skip;
+    public Func<int> SkipCount => skip;
 
-    public int? TakeCount => take;
+    public Func<int>? TakeCount => take;
 
-    internal override IReadOnlyList<IEngineCollection> Sources => input.Sources;
+    internal override IReadOnlyList<IEngineInput> Sources => sources;
 
     internal override Node<T> CreateNode() => new WindowNode<T>(input.CreateNode(), skip, take);
 }

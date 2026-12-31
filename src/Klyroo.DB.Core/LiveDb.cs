@@ -13,7 +13,7 @@ public class LiveDb : IAsyncDisposable, IDisposable
     // One lock for the collections, the transactions and the views: a change that spans several of them is one step for every reader.
     private readonly Lock _gate = new();
     private readonly Dictionary<string, IEngineCollection> _collections = [];
-    private readonly HashSet<IEngineCollection> _dirty = [];
+    private readonly HashSet<IEngineInput> _dirty = [];
     private readonly List<IEngineView> _views = [];
     private readonly List<LiveTransaction> _transactions = [];
     private readonly Queue<Action> _posted = [];
@@ -116,6 +116,12 @@ public class LiveDb : IAsyncDisposable, IDisposable
         LiveCollection<T, TKey> Typed(IEngineCollection collection) => collection as LiveCollection<T, TKey>
             ?? throw new InvalidOperationException($"The collection \"{name}\" does not hold {typeof(T).Name} rows with a {typeof(TKey).Name} key.");
     }
+
+    /// <summary>Creates a value that queries follow: a search, a page. See <see cref="LiveParameter{T}"/>.</summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="value">The first value.</param>
+    /// <returns>The parameter. It holds no resource, so there is nothing to dispose.</returns>
+    public LiveParameter<T> CreateParameter<T>(T value) => new(this, value);
 
     /// <summary>
     /// Starts a transaction. Pass it to <c>Insert</c>, <c>Update</c> and <c>Delete</c>: the changes are visible at once, and nothing is sent before
@@ -252,7 +258,7 @@ public class LiveDb : IAsyncDisposable, IDisposable
         return true;
     }
 
-    internal void MarkDirty(IEngineCollection collection) => _dirty.Add(collection);
+    internal void MarkDirty(IEngineInput input) => _dirty.Add(input);
 
     /// <summary>Locked. Runs a lambda of the app, which must not write.</summary>
     internal TResult RunLambda<TArg, TResult>(Func<TArg, TResult> lambda, TArg argument)
@@ -308,8 +314,8 @@ public class LiveDb : IAsyncDisposable, IDisposable
         if (_dirty.Count == 0)
             return;
         var tick = new Tick();
-        foreach (var collection in _dirty)
-            collection.Flush(tick);
+        foreach (var input in _dirty)
+            input.Flush(tick);
         _dirty.Clear();
         foreach (var view in _views)
         {
@@ -351,7 +357,7 @@ public class LiveDb : IAsyncDisposable, IDisposable
 
     internal LiveView<T> CreateView<T>(LiveQuery<T> query)
     {
-        var acquired = new List<IEngineCollection>();
+        var acquired = new List<IEngineInput>();
         try
         {
             foreach (var source in query.Sources)
@@ -562,6 +568,8 @@ public class LiveDb : IAsyncDisposable, IDisposable
                 if (transaction.State != TransactionState.Pending || (_disposed && transaction.IsDurable))
                     return false;
                 transaction.Attempts++;
+                foreach (var collection in transaction.Collections)
+                    collection.MarkSending(transaction);
                 return transaction.IsSending = true;
             });
             if (!go)

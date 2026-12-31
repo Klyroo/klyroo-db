@@ -213,6 +213,17 @@ try {
   });
   check("a row keeps its version", versions === '[{"key":"1","json":"{}","version":2},{"key":"2","json":"{}","version":0}]', versions);
 
+  // The row in which a collection keeps its cursor: it is replaced in the same operation as the others, and its key has a line break.
+  const cursors = await blank.evaluate(async () => {
+    const storage = await (await import("/_content/Klyroo.DB/klyroo-db.js")).open("cursors");
+    await storage.saveRows("todos", JSON.stringify([{ key: "1", json: "{}" }, { key: "\nklyroo:cursor:a", json: '"17"' }]), []);
+    await storage.saveRows("todos", JSON.stringify([{ key: "\nklyroo:cursor:b", json: '"18"' }]), ["\nklyroo:cursor:a"]);
+    const result = JSON.parse(await storage.loadRows("todos")).map(row => row.key + row.json);
+    storage.close();
+    return result;
+  });
+  check("a cursor is replaced with the rows", same(cursors, ["1{}", '\nklyroo:cursor:b"18"']), cursors);
+
   check("no error in the console", errors.length === 0, errors);
 } catch (error) {
   failures++;

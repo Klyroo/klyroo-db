@@ -75,39 +75,69 @@ var all = db.Tasks.LeftJoin(db.Users, t => t.UserId, u => u.Id, (t, u) => new Ta
 - `query.ToList()` runs a query once, on the rows that are loaded.
 - Select records rather than anonymous types with lists inside: when a new result equals the old one, nothing renders.
 
-## Change a query when a value changes
+## Search and page
 
-The lambdas of a query run when a **row** changes. They do not know that a variable they capture has changed, so observe another query:
+The lambdas of a query run when a **row** changes. They do not know that a variable they capture has changed, so put the value in a `LiveParameter<T>` and give it to `Where`, `Skip` or `Take`:
 
 ```razor
 @inherits LiveComponentBase
 @inject AppDb Db
 
-<input value="@_search" @oninput="Search" />
+<input value="@_filter.Value.Search" @oninput="e => _filter.Value = _filter.Value with { Search = (string)e.Value!, Page = 0 }" />
+<p>@_found.Value tasks</p>
+<ul>
+    @foreach (var task in _tasks.Rows)
+    {
+        <li @key="task.Id">@task.Title</li>
+    }
+</ul>
+<button @onclick="() => _filter.Value = _filter.Value with { Page = _filter.Value.Page + 1 }">Next</button>
 
 @code {
+    private sealed record Filter(Guid ProjectId, string Search = "", int Page = 0);
+
+    private LiveParameter<Filter> _filter = default!;
+    private LiveView<TaskRow> _tasks = default!;
+    private LiveValue<int> _found = default!;
+
     [Parameter] public Guid ProjectId { get; set; }
 
-    private LiveView<TaskRow>? _tasks;
-    private string _search = "";
-
-    protected override void OnParametersSet() => Update();
-
-    private void Search(ChangeEventArgs e)
+    protected override void OnInitialized()
     {
-        _search = (string)e.Value!;
-        Update();
+        _filter = Db.CreateParameter(new Filter(ProjectId));
+        var found = Db.Tasks.Where(_filter, (t, f) => t.ProjectId == f.ProjectId && t.Title.Contains(f.Search, StringComparison.CurrentCultureIgnoreCase));
+        _tasks = Observe(found.OrderBy(t => t.Title).Skip(_filter, f => f.Page * 20).Take(20));
+        _found = Observe(found.LiveCount());
     }
 
-    private void Update()
+    protected override void OnParametersSet()
     {
-        var (project, search) = (ProjectId, _search);
-        Observe(ref _tasks, Db.Tasks.Where(t => t.ProjectId == project && t.Title.Contains(search, StringComparison.CurrentCultureIgnoreCase)));
+        if (_filter.Value.ProjectId != ProjectId)
+            _filter.Value = new(ProjectId);
     }
 }
 ```
 
-`Observe(ref ...)` starts the new view, then disposes the old one. The rows are already in memory, so there is no loading state in between.
+When the parameter is set, the view goes from the old rows to the new ones in one step: nothing is loaded, the list is never empty in between, and the rows that stay are not rendered again as new ones. Only the views that use the parameter are computed.
+
+Put the values that change together in one record, as here. A new search goes back to the first page: with two parameters, the third page of the new search would exist for a moment.
+
+When the query itself changes, another `orderby` for example, observe another one: `Observe(ref _tasks, query)` starts the new view, then disposes the old one. It works for a search too, and costs more.
+
+## Show a count or a sum
+
+```csharp
+var open = db.Todos.Where(t => !t.Done);
+
+_count = Observe(open.LiveCount());                                             // LiveValue<int>
+_late = Observe(open.Where(t => t.Due < today).LiveAny());                      // bool
+_hours = Observe(open.LiveSum(t => t.Hours));                                   // the type of Hours
+_next = Observe(open.OrderBy(t => t.Due).LiveFirst());                          // Todo?, null when there is none
+```
+
+Read `_count.Value`. A row that changes costs that row, not a new count, and nothing renders when the value stays the same: a menu that shows `LiveAny` ignores the thousand rows behind it. The smallest or the largest is the `LiveFirst` of an order. For a value per group, use `group by`: see [Write a query](#write-a-query).
+
+In a component, `Observe` disposes the value with it. Elsewhere, call `LiveCount().Observe()`, handle `Changed`, and dispose it.
 
 ## Render a list without its page
 
@@ -336,11 +366,46 @@ public LiveCollection<Message, Guid> MessagesOf(Guid conversation) =>
 
 Each part loads when a view observes it, and stops five minutes after the last one (`IdleTimeout`). Its rows stay in memory for the life of the database.
 
+## Load only what changed
+
+With `Fetch`, each refresh brings every row. When the rows are many and change little, let the server say what changed since the last time:
+
+```csharp
+Tasks = AddCollection(new DeltaCollectionOptions<TaskRow, Guid>
+{
+    Name = "tasks",
+    Key = t => t.Id,
+    FetchChanges = async (since, ct) => await http.GetFromJsonAsync($"api/tasks/changes?since={since}", AppJson.Default.SyncBatchTaskRowGuid, ct),
+    RefetchInterval = TimeSpan.FromMinutes(1),
+});
+```
+
+`AppJson` is a source-generated context, as in [Work offline](#work-offline), with `[JsonSerializable(typeof(SyncBatch<TaskRow, Guid>))]`. The answer is a `SyncBatch`, with a `Cursor` that says how far it goes. The library gives it back as `since`:
+
+```json
+{ "upserts": [{ "id": "…", "title": "…" }], "deletes": ["…"], "cursor": "18" }
+```
+
+With a storage and `PersistWith`, the cursor is kept with the rows. An app that opens the next morning shows its rows at once, and asks only for what it missed.
+
+The API makes it work. It must:
+
+- **Return every row when there is no cursor**, and also when the cursor is too old for it, then with `isSnapshot: true`.
+- **Remember what was deleted.** A row that is gone cannot say so: keep its key and the number of its deletion for as long as a cursor can be old.
+- **Never skip a change.** Sending one twice is harmless. A date is a weak cursor, because a transaction that takes long commits with a date that another client has already passed; use a number of the database that follows the commits, or go back a little each time.
+- **Include the writes of this app**, those it accepted before the request.
+- **Answer a write that comes twice with the row as it is now**, not with a copy of its first answer, if the handler confirms with it.
+
+Raise `SchemaVersion` when a new property of the row has its value on the server: the rows on the device do not have it, and since they did not change, the server would not send them. With another version, they are all loaded again.
+
+If the server also pushes, let the message call `db.Tasks.RefreshAsync()` rather than `ApplyFromServer`: nothing says whether a pushed row is older than the last answer.
+
 ## Work offline
 
 Give the database a storage, and each collection to keep the source-generated JSON type of its rows:
 
 ```csharp
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]   // the names of the JSON of an API: title, not Title
 [JsonSerializable(typeof(Todo))]
 public sealed partial class AppJson : JsonSerializerContext;
 

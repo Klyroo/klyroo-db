@@ -75,6 +75,9 @@ public sealed class LiveMutation<T, TKey> : LiveMutation where TKey : notnull
     /// <summary>What the handler that accepted it said, or null: not sent yet, or sent by the function of the transaction.</summary>
     internal MutationContext<T, TKey>? Answer { get; set; }
 
+    /// <summary>How far the rows of the collection went when it was first sent.</summary>
+    internal CursorPoint? SentFrom { get; set; }
+
     /// <summary>The conflict that waits for the user.</summary>
     internal LiveConflict<T, TKey>? Conflict { get; set; }
 

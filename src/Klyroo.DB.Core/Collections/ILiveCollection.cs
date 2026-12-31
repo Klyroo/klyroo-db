@@ -46,7 +46,7 @@ public interface ILiveCollection
 }
 
 /// <summary>What the database needs from a collection. The methods marked "locked" run inside the lock of the database.</summary>
-internal interface IEngineCollection : ILiveCollection
+internal interface IEngineCollection : ILiveCollection, IEngineInput
 {
     /// <summary>Whether the rows and the pending writes are kept in the storage.</summary>
     bool IsDurable { get; }
@@ -63,9 +63,8 @@ internal interface IEngineCollection : ILiveCollection
     /// <summary>Whether a write needs the version that the write before it gave to the row.</summary>
     bool HasVersionTags { get; }
 
-    void Acquire();
-
-    void Release();
+    /// <summary>Locked. The transaction is about to be sent.</summary>
+    void MarkSending(LiveTransaction transaction);
 
     /// <summary>Calls the handlers for the mutations of a transaction. A handler that already succeeded in an earlier attempt is not called again.</summary>
     Task SendAsync(LiveTransaction transaction, CancellationToken cancellationToken);
@@ -81,9 +80,6 @@ internal interface IEngineCollection : ILiveCollection
     /// <returns>What applies the answers, in the lock.</returns>
     Task<ApplyResolution> AskAsync(LiveTransaction transaction, MutationKind? kind, Exception error, CancellationToken cancellationToken);
 
-    /// <summary>Completes with the first load.</summary>
-    Task Ready { get; }
-
     /// <summary>Locked. Turns the remaining optimistic changes of a transaction into rows of the collection.</summary>
     void Settle(LiveTransaction transaction, ICollection<LiveTransaction> rebased);
 
@@ -92,9 +88,6 @@ internal interface IEngineCollection : ILiveCollection
 
     /// <summary>Locked. The transactions that wrote the same rows as this one before it.</summary>
     IEnumerable<LiveTransaction> Predecessors(LiveTransaction transaction);
-
-    /// <summary>Locked. Computes the visible rows again where something changed.</summary>
-    void Flush(Tick tick);
 
     /// <summary>Locked. Puts a mutation read from the storage back in place. Throws when it cannot be read.</summary>
     void Restore(LiveTransaction transaction, StoredMutation stored);

@@ -98,4 +98,5 @@ public sealed record StoredMutation(string Collection, MutationKind Kind, string
 [JsonSerializable(typeof(StoredTransaction))]
 [JsonSerializable(typeof(StoredRow[]))]
 [JsonSerializable(typeof(StoredTransaction[]))]
+[JsonSerializable(typeof(string))]
 public sealed partial class LiveStorageJsonContext : JsonSerializerContext;

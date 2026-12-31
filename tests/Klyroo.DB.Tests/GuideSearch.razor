@@ -1,0 +1,39 @@
+@* The component of "Search and page" in docs/guides.md. *@
+@using Microsoft.AspNetCore.Components.Web
+@inherits LiveComponentBase
+
+<input value="@_filter.Value.Search" @oninput="e => _filter.Value = _filter.Value with { Search = (string)e.Value!, Page = 0 }" />
+<p>@_found.Value tasks</p>
+<ul>
+    @foreach (var task in _tasks.Rows)
+    {
+        <li @key="task.Id">@task.Title</li>
+    }
+</ul>
+<button @onclick="() => _filter.Value = _filter.Value with { Page = _filter.Value.Page + 1 }">Next</button>
+
+@code {
+    private sealed record Filter(Guid ProjectId, string Search = "", int Page = 0);
+
+    private LiveParameter<Filter> _filter = default!;
+    private LiveView<GuideTests.TaskRow> _tasks = default!;
+    private LiveValue<int> _found = default!;
+
+    [Parameter] public LiveCollection<GuideTests.TaskRow, Guid> Tasks { get; set; } = default!;
+
+    [Parameter] public Guid ProjectId { get; set; }
+
+    protected override void OnInitialized()
+    {
+        _filter = Tasks.Db.CreateParameter(new Filter(ProjectId));
+        var found = Tasks.Where(_filter, (t, f) => t.ProjectId == f.ProjectId && t.Title.Contains(f.Search, StringComparison.CurrentCultureIgnoreCase));
+        _tasks = Observe(found.OrderBy(t => t.Title).Skip(_filter, f => f.Page * 20).Take(20));
+        _found = Observe(found.LiveCount());
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (_filter.Value.ProjectId != ProjectId)
+            _filter.Value = new(ProjectId);
+    }
+}

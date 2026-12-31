@@ -29,6 +29,7 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
     private readonly CollectionOptions<T, TKey> _options;
     private readonly CollectionSource<T, TKey>? _source;
     private readonly IEqualityComparer<T> _comparer;
+    private readonly StoredCursor? _storedCursor;
 
     // What the server has, what the app has written since, and what the two give.
     private readonly Dictionary<TKey, Entry> _synced = [];
@@ -38,6 +39,11 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
 
     private readonly HashSet<TKey> _dirty = [];
     private readonly HashSet<TKey> _unsaved = [];
+
+    // How far the server rows go, for a source that asks for changes. It moves in the same step as the rows.
+    private CursorPoint _cursor;
+    private string? _firstCursor;
+    private bool _cursorIsUnsaved;
 
     /// <summary>Ends with the first load. After a failure it keeps the error, for who asks later, until another load starts or succeeds.</summary>
     private TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -53,6 +59,7 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
         _options = options;
         _comparer = options.Comparer ?? EqualityComparer<T>.Default;
         _source = options.CreateSource();
+        _storedCursor = IsDurable ? new(options is DeltaCollectionOptions<T, TKey>, options.SchemaVersion) : null;
         Sources = [this];
         if (_source is null && !IsDurable)
         {
@@ -81,7 +88,9 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
     /// <exception cref="KeyNotFoundException">There is no such row.</exception>
     public T this[TKey key] => TryGet(key, out var row) ? row : throw NotFound(key);
 
-    internal override IReadOnlyList<IEngineCollection> Sources { get; }
+    internal override IReadOnlyList<IEngineInput> Sources { get; }
+
+    internal CursorPoint Cursor => Db.Locked(() => _cursor);
 
     private bool IsDurable => _options.PersistWith is not null && Db.Options.Storage is not null;
 
@@ -93,7 +102,7 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
 
     bool IEngineCollection.DiscardsUnreadableWrites => _options.SchemaMismatchPolicy == StoredSchemaMismatchPolicy.DiscardRowsAndWrites;
 
-    Task IEngineCollection.Ready => Db.Locked(() => _ready.Task);
+    Task IEngineInput.Ready => Db.Locked(() => _ready.Task);
 
     /// <summary>Finds a row by its key, optimistic changes included.</summary>
     /// <param name="key">The key.</param>
@@ -311,9 +320,9 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
 
     // ---- Life of the source ----
 
-    void IEngineCollection.Acquire() => Acquire();
+    void IEngineInput.Acquire() => Acquire();
 
-    void IEngineCollection.Release() => Release();
+    void IEngineInput.Release() => Release();
 
     void IEngineCollection.Resume() => _source?.Resume();
 
@@ -389,12 +398,23 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
     {
         var rows = new List<T>();
         var errors = new List<Exception>();
+        string? cursor = null;
         try
         {
             // One operation: a row saved meanwhile must not be replaced by the migration of the one before it.
             await Db.UseStorageAsync(async storage =>
             {
-                await ReadRowsAsync(storage, rows, errors).ConfigureAwait(false);
+                var isComplete = false;
+                try
+                {
+                    await ReadRowsAsync(storage, rows, errors).ConfigureAwait(false);
+                    // A row that could not be read would never come again: the server has to send them all.
+                    isComplete = errors.Count == 0;
+                }
+                finally
+                {
+                    cursor = _storedCursor!.Open(isComplete);
+                }
                 return true;
             }).ConfigureAwait(false);
         }
@@ -408,6 +428,7 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
         Db.TryCommit(() =>
         {
             _hydrated = true;
+            _cursor = new(_firstCursor = cursor, 0);
             foreach (var row in rows)
             {
                 var key = _options.Key(row);
@@ -430,6 +451,8 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
         var unreadable = new List<(string Key, Exception Error)>();
         foreach (var stored in await storage.LoadRowsAsync(Name, CancellationToken.None).ConfigureAwait(false))
         {
+            if (_storedCursor!.Read(stored))
+                continue;
             try
             {
                 var row = stored.Unreadable is null ? ReadStored(stored.Json, stored.Version) : throw stored.Unreadable;
@@ -505,6 +528,39 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
         });
     }
 
+    internal bool ApplySince(CollectionSync<T, TKey> sync, CursorPoint from, SyncBatch<T, TKey> batch, SyncPoint point)
+    {
+        var isWhole = true;
+        FromSource(sync, () =>
+        {
+            isWhole = batch.IsSnapshot ? ReplaceSynced(batch.Upserts, point.Clock) : ApplySynced(batch, point.Clock);
+            // It went back during the request.
+            isWhole &= _cursor == from;
+            if (isWhole && _cursor.Value != batch.Cursor)
+                MoveCursor(new(batch.Cursor, Db.NextClock()));
+        });
+        return isWhole;
+    }
+
+    private void MoveCursor(CursorPoint cursor)
+    {
+        _cursor = cursor;
+        _cursorIsUnsaved = true;
+        Db.MarkDirty(this);
+    }
+
+    /// <summary>
+    /// The answer to a write gives a row, and the source answered a request while the write was on its way: nobody knows which of the two is the last one. The
+    /// cursor goes back to where it was, so that the server says it again.
+    /// </summary>
+    private void Rewind(LiveMutation<T, TKey> mutation)
+    {
+        if (mutation.SentFrom is not { } from || from.At >= _cursor.At)
+            return;
+        MoveCursor(from.At == 0 ? new(_firstCursor, 0) : from);
+        Db.Post(_source!.Resume);
+    }
+
     internal void MarkReady(CollectionSync<T, TKey> sync) => FromSource(sync, () => { });
 
     internal void Fail(CollectionSync<T, TKey> sync, Exception error)
@@ -562,8 +618,10 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
     }
 
     /// <summary>Makes the server rows equal to a snapshot requested when the clock was <paramref name="asOf"/>.</summary>
-    private void ReplaceSynced(IReadOnlyCollection<T> rows, long asOf)
+    /// <returns>Whether nothing was written since: otherwise the snapshot is not known to be the last state of every row.</returns>
+    private bool ReplaceSynced(IReadOnlyCollection<T> rows, long asOf)
     {
+        var isWhole = !_synced.Values.Any(e => e.WrittenAt > asOf) && !_deleted.Values.Any(at => at > asOf);
         var incoming = new Dictionary<TKey, T>(rows.Count);
         foreach (var row in rows)
             incoming[_options.Key(row)] = row;
@@ -590,11 +648,64 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
             _unsaved.Add(key);
         }
 
-        // The writes the server had accepted when the snapshot was requested are in it. Dropping them in the same step is what avoids a flicker.
-        foreach (var mutation in _pending.Values.SelectMany(m => m).Where(m => m.Transaction.SentAt is > 0 and var sentAt && sentAt < asOf).ToList())
-            Remove(mutation);
+        DropAccepted(asOf);
         foreach (var key in _pending.Keys)
             UpdateConflict(key);
+        return isWhole;
+    }
+
+    /// <summary>
+    /// The writes the server had accepted when its rows were requested are in them. Dropping them in the same step is what avoids a flicker.
+    /// </summary>
+    private void DropAccepted(long asOf)
+    {
+        foreach (var mutation in _pending.Values.SelectMany(m => m).Where(m => m.Transaction.SentAt is > 0 and var sentAt && sentAt < asOf).ToList())
+            Remove(mutation);
+    }
+
+    /// <summary>Applies the changes that the server made until a request sent when the clock was <paramref name="asOf"/>.</summary>
+    /// <returns>Whether every change was applied. A row that was written here since may be more recent, and is left alone.</returns>
+    private bool ApplySynced(SyncBatch<T, TKey> batch, long asOf)
+    {
+        var isWhole = true;
+        foreach (var key in _deleted.Where(d => d.Value < asOf).Select(d => d.Key).ToList())
+            _deleted.Remove(key);
+        foreach (var key in batch.Deletes)
+        {
+            if (!_synced.TryGetValue(key, out var entry))
+                continue;
+            if (entry.WrittenAt > asOf)
+            {
+                isWhole = false;
+                continue;
+            }
+            _synced.Remove(key);
+            Written(key);
+        }
+        foreach (var row in batch.Upserts)
+        {
+            var key = _options.Key(row);
+            if (_deleted.ContainsKey(key))
+                isWhole = false;
+            else if (!_synced.TryGetValue(key, out var entry))
+                _synced[key] = new(row, PositionOf(key));
+            else if (entry.WrittenAt > asOf)
+                isWhole = false;
+            else if (_comparer.Equals(entry.Value, row))
+                continue;
+            else
+                entry.Value = row;
+            Written(key);
+        }
+        DropAccepted(asOf);
+        return isWhole;
+
+        void Written(TKey key)
+        {
+            MarkDirty(key);
+            _unsaved.Add(key);
+            UpdateConflict(key);
+        }
     }
 
     private void ApplySynced(SyncBatch<T, TKey> batch)
@@ -704,6 +815,13 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
     IEnumerable<LiveTransaction> IEngineCollection.Predecessors(LiveTransaction transaction) =>
         MutationsOf(transaction).SelectMany(m => _pending[m.Key]).Select(m => m.Transaction).Where(t => !ReferenceEquals(t, transaction));
 
+    void IEngineCollection.MarkSending(LiveTransaction transaction)
+    {
+        // Of the first attempt: the server can have taken it, and the answer was lost.
+        foreach (var mutation in MutationsOf(transaction))
+            mutation.SentFrom ??= _cursor;
+    }
+
     async Task IEngineCollection.SendAsync(LiveTransaction transaction, CancellationToken cancellationToken)
     {
         MutationKind[] kinds = [MutationKind.Insert, MutationKind.Update, MutationKind.Delete];
@@ -763,6 +881,7 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
                 if (!Remove(mutation))
                     continue;
                 stillPending = true;
+                Rewind(mutation);
                 // The server can give another key to an inserted row: the confirmed rows then stand for all of them.
                 if (!(mutation.Kind == MutationKind.Insert ? confirmed.Count > 0 : keys.Contains(mutation.Key)))
                     Accept(mutation);
@@ -894,7 +1013,11 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
         var given = (error as LiveConflictException)?.Rows as T[] ?? [];
         if (given.Length > 0)
         {
-            Db.TryCommit(() => ApplySynced(new() { Upserts = given }));
+            Db.TryCommit(() =>
+            {
+                ApplySynced(new() { Upserts = given });
+                MutationsOf(transaction).ForEach(Rewind);
+            });
         }
         else
         {
@@ -1079,7 +1202,8 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
         return exists;
     }
 
-    void IEngineCollection.Flush(Tick tick)
+    /// <summary>Locked. Computes the visible rows again where something changed.</summary>
+    void IEngineInput.Flush(Tick tick)
     {
         var changes = new List<Delta<T>>(_dirty.Count);
         foreach (var key in _dirty)
@@ -1104,8 +1228,9 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
 
         if (!IsDurable)
             _unsaved.Clear();
-        if (_unsaved.Count > 0)
+        if (_unsaved.Count > 0 || (IsDurable && _cursorIsUnsaved))
             Save();
+        _cursorIsUnsaved = false;
     }
 
     private void Save()
@@ -1120,9 +1245,10 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
                 deletes.Add(KeyText(key));
         }
         _unsaved.Clear();
+        var cursor = _cursor.Value;
         Db.Post(() => Db.Observe(Db.UseStorageAsync(async storage =>
         {
-            await storage.SaveRowsAsync(Name, upserts.ConvertAll(ToStored), deletes, CancellationToken.None).ConfigureAwait(false);
+            await _storedCursor!.SaveAsync(storage, Name, upserts.ConvertAll(ToStored), deletes, cursor).ConfigureAwait(false);
             return true;
         })));
     }

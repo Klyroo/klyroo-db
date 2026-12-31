@@ -26,12 +26,13 @@ This page explains how Klyroo.DB works and why it is made this way. For steps, s
 
 A view is a chain of operators, and each one keeps the state it needs: a join keeps both sides indexed by their key, a group keeps its rows, an `orderby` keeps a sorted list. When rows change, the collection sends *what changed* down the chain, and each operator turns the change of its input into the change of its output. This is the idea of incremental view maintenance.
 
-So the cost follows the change, not the data. Changing one todo looks up its user by key, finds its place by binary search, and moves it. Two operators cost more than that: a group computes the aggregates of the groups that changed over all of *their* rows, and `Skip` and `Take` compare their window.
+So the cost follows the change, not the data. Changing one todo looks up its user by key, finds its place by binary search, and moves it. Three operators cost more than that: a group computes the aggregates of the groups that changed over all of *their* rows, `Skip` and `Take` compare their window, and a `LiveSum` of numbers that are not integers adds the values it kept again, because a `double` that is subtracted does not give the same total.
 
 Three choices follow from .NET:
 
 - **Lambdas, not expression trees.** C# translates `from ... where ... select` to calls of methods named `Where` and `Select`, on any type that has them. `LiveQuery<T>` has them, with delegates as parameters. A query is therefore ordinary compiled code: any method can be called in it, nothing is interpreted, and it runs under NativeAOT. The price is that the library cannot read a predicate, so it cannot turn a `where` into a request; see [the next section](#compared-with-tanstack-db).
 - **One evaluation per change and per view.** A transaction that changes both sides of a join gives one result. No view ever shows the new order with the old customer.
+- **A parameter is an input like a collection.** A lambda that captures a variable is opaque: nothing says that the variable changed. A `LiveParameter` says it. The `where` that uses it keeps the rows it refused, chooses again among them, and sends the difference: the operators after it do the work of a small change, and the screen sees one step.
 - **An operator remembers what it sent.** A lambda that captures a variable can answer differently the second time. The operator compares with what it sent, not with what the lambda would say now, so the view stays coherent.
 
 Rows without an `orderby` come in the order the collection received them. A row keeps its place when it is updated, when the server confirms it, and when its delete is rolled back.
@@ -70,6 +71,15 @@ If the rows cannot be loaded after an accepted write, the optimistic row becomes
 
 **Two open transactions on the same row** are layered in the order of their last write. The one on top shows its whole row, not only the fields it changed.
 
+## Changes since a cursor
+
+A snapshot repairs everything: a row that was wrong is right after the next one. Changes do not, because the server says each one once. So the cursor of a `DeltaCollectionOptions` moves only when nothing can have been missed:
+
+- **In the storage**, it is saved with the rows of the same answer, all or none. If a row could not be saved or read, if the rows have another `SchemaVersion`, or if two tabs wrote them in turn, the cursor is not trusted, and the next request asks for every row.
+- **In memory**, an answer that crosses a write is the difficult case: the server can have read its rows before the write or after it. The row that was written stays, and the cursor stays or goes back, so that the server says it again.
+
+Asking for the same change twice costs a few bytes. That is always the choice here, against a row that would stay wrong.
+
 ## Threads
 
 A browser has one thread; a Blazor Server circuit and a MAUI app have many. All the state of a database is behind one lock, which is held for a change and its propagation and never during a request, a storage access or an event. Views give immutable lists, so a render can enumerate `Rows` while another thread writes.
@@ -93,6 +103,7 @@ A `LiveDb` holds what one user may see. `AddKlyrooDB` registers it as scoped, wh
 | Failure of an earlier write | Later snapshots of the row stay as they were | Later writes are computed again without it |
 | A row changed by somebody else | Left to the handler | `OnConflict`, with a merge or a choice of the user that survives a restart |
 | Offline writes | A separate package with named functions | The same handlers, with a storage set |
+| A search or a page that changes | The query is created again | A `LiveParameter`, and the same view |
 | Threads | One | Any |
 | Load only what a query needs | On demand, from the predicates of the query | Not available: one collection per part, with `GetOrAddCollection` |
 | Sync engines | Electric, PowerSync, Convex and others | `IAsyncEnumerable`, or a `CollectionSource` to write |

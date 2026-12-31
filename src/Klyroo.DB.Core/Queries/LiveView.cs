@@ -4,7 +4,7 @@ namespace Klyroo.DB;
 
 internal interface IEngineView
 {
-    IReadOnlyList<IEngineCollection> Sources { get; }
+    IReadOnlyList<IEngineInput> Sources { get; }
 
     /// <summary>Locked. Updates the rows and posts the event.</summary>
     void Apply(Tick tick);
@@ -95,9 +95,9 @@ public sealed class LiveView<T> : IEngineView, IDisposable
     public Exception? Error => _db.Locked(() => _broken ?? Sources.Select(s => s.Error).FirstOrDefault(e => e is not null));
 
     /// <inheritdoc cref="IEngineView.Sources"/>
-    internal IReadOnlyList<IEngineCollection> Sources { get; }
+    internal IReadOnlyList<IEngineInput> Sources { get; }
 
-    IReadOnlyList<IEngineCollection> IEngineView.Sources => Sources;
+    IReadOnlyList<IEngineInput> IEngineView.Sources => Sources;
 
     /// <summary>Waits until every collection of the query was loaded once.</summary>
     /// <param name="cancellationToken">Stops waiting.</param>

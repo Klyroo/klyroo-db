@@ -24,6 +24,23 @@ public sealed class LiveScope(Func<Task> render) : IDisposable
         ArgumentNullException.ThrowIfNull(query);
         var view = query.Observe();
         view.Changed += (_, _) => Render();
+        return Keep(view);
+    }
+
+    /// <summary>Observes a count, a sum or another value until the scope is disposed.</summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="scalar">The description of the value: <c>todos.Where(t =&gt; !t.Done).LiveCount()</c>.</param>
+    /// <returns>The value.</returns>
+    public LiveValue<T> Observe<T>(LiveScalar<T> scalar)
+    {
+        ArgumentNullException.ThrowIfNull(scalar);
+        var value = scalar.Observe();
+        value.Changed += (_, _) => Render();
+        return Keep(value);
+    }
+
+    private TView Keep<TView>(TView view) where TView : IDisposable
+    {
         lock (_gate)
         {
             if (!_disposed)
@@ -36,7 +53,10 @@ public sealed class LiveScope(Func<Task> render) : IDisposable
         throw new ObjectDisposedException(nameof(LiveScope));
     }
 
-    /// <summary>Observes another query in place of a view: when a parameter or a filter changes, for example. The old view is disposed.</summary>
+    /// <summary>
+    /// Observes another query in place of a view, when the query itself changes: another order, another join. For a value that changes, a search or a page, a
+    /// <see cref="LiveParameter{T}"/> keeps the view. The old view is disposed.
+    /// </summary>
     /// <typeparam name="T">The type of the rows.</typeparam>
     /// <param name="view">The view to replace, or <see langword="null"/> the first time.</param>
     /// <param name="query">The query.</param>

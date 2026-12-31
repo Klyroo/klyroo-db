@@ -17,10 +17,12 @@ public sealed partial class GuideTests
 
     public sealed record Person(int Id, string FirstName, string LastName);
 
+    [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
     [JsonSerializable(typeof(Person))]
     [JsonSerializable(typeof(PersonV0))]
     [JsonSerializable(typeof(Memo))]
     [JsonSerializable(typeof(Memo[]))]
+    [JsonSerializable(typeof(SyncBatch<TaskRow, Guid>))]
     public sealed partial class AppJson : JsonSerializerContext;
 
     [Fact]
@@ -135,6 +137,114 @@ public sealed partial class GuideTests
         await tx.Persisted.Soon();
         Assert.Equal(("last", "last"), (api.Rows[id].Title, api.Rows[id].Text));
         await component.WaitForStateAsync(() => component.FindAll("p").Count == 0);
+    }
+
+    // ---- Search and page ----
+
+    public sealed record TaskRow(Guid Id, Guid ProjectId, string Title);
+
+    [Fact]
+    public async Task Search_and_page()
+    {
+        await using var db = new LiveDb();
+        var tasks = db.AddCollection(new CollectionOptions<TaskRow, Guid>("tasks", t => t.Id));
+        var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
+        tasks.InsertRange(Enumerable.Range(10, 50).Select(i => new TaskRow(Guid.NewGuid(), a, $"task {i}")));
+        tasks.Insert(new(Guid.NewGuid(), b, "other"));
+        await using var context = new BunitContext();
+        var component = context.Render<GuideSearch>(p => p.Add(c => c.Tasks, tasks).Add(c => c.ProjectId, a));
+        Assert.Equal(("50 tasks", 20, "task 10"), Shown());
+        await component.Find("button").ClickAsync(new());
+        Assert.Equal(("50 tasks", 20, "task 30"), Shown());
+        await component.Find("input").InputAsync("TASK 5");
+        Assert.Equal(("10 tasks", 10, "task 50"), Shown());
+        component.Render(p => p.Add(c => c.ProjectId, b));
+        Assert.Equal(("1 tasks", 1, "other"), Shown());
+        tasks.Insert(new(Guid.NewGuid(), b, "new"));
+        await component.WaitForStateAsync(() => Shown() == ("2 tasks", 2, "new"));
+
+        (string, int, string) Shown() =>
+            (component.Find("p").TextContent, component.FindAll("li").Count, component.Find("li").TextContent);
+    }
+
+    // ---- Show a count or a sum ----
+
+    public sealed record Job(int Id, string Title, bool Done, DateOnly Due, decimal Hours);
+
+    private sealed class Numbers : LiveComponentBase
+    {
+        private LiveValue<int> _count = default!;
+        private LiveValue<bool> _late = default!;
+        private LiveValue<decimal> _hours = default!;
+        private LiveValue<Job?> _next = default!;
+
+        [Microsoft.AspNetCore.Components.Parameter]
+        public LiveCollection<Job, int> Jobs { get; set; } = default!;
+
+        protected override void OnInitialized()
+        {
+            var today = new DateOnly(2027, 1, 15);
+            var open = Jobs.Where(t => !t.Done);
+
+            _count = Observe(open.LiveCount());
+            _late = Observe(open.Where(t => t.Due < today).LiveAny());
+            _hours = Observe(open.LiveSum(t => t.Hours));
+            _next = Observe(open.OrderBy(t => t.Due).LiveFirst());
+        }
+
+        protected override void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder) =>
+            builder.AddContent(0, $"{_count.Value} {_late.Value} {_hours.Value} {_next.Value?.Title}");
+    }
+
+    [Fact]
+    public async Task Show_a_count_or_a_sum()
+    {
+        await using var db = new LiveDb();
+        var jobs = db.AddCollection(new CollectionOptions<Job, int>("jobs", t => t.Id));
+        await using var context = new BunitContext();
+        var component = context.Render<Numbers>(p => p.Add(c => c.Jobs, jobs));
+        Assert.Equal("0 False 0 ", component.Markup);
+        jobs.InsertRange([new(1, "a", false, new(2027, 2, 1), 2), new(2, "b", false, new(2027, 1, 1), 1), new(3, "c", true, new(2026, 1, 1), 8)]);
+        await component.WaitForStateAsync(() => component.Markup == "2 True 3 b");
+        jobs.Update(2, t => t with { Done = true });
+        await component.WaitForStateAsync(() => component.Markup == "1 False 2 a");
+    }
+
+    // ---- Load only what changed ----
+
+    [Fact]
+    public async Task Load_only_what_changed()
+    {
+        var asked = new List<string>();
+        var row = new TaskRow(Guid.NewGuid(), Guid.NewGuid(), "a");
+        using var http = new HttpClient(new Answers(request =>
+        {
+            asked.Add(request.RequestUri!.PathAndQuery);
+            // As an API in ASP.NET Core writes it.
+            return new StringContent(asked.Count == 1
+                ? $$"""{ "upserts": [{ "id": "{{row.Id}}", "projectId": "{{row.ProjectId}}", "title": "a" }], "deletes": [], "cursor": "17" }"""
+                : $$"""{ "upserts": [], "deletes": ["{{row.Id}}"], "cursor": "18" }""");
+        }))
+        { BaseAddress = new("http://localhost") };
+        await using var db = new LiveDb();
+        var tasks = db.AddCollection(new DeltaCollectionOptions<TaskRow, Guid>
+        {
+            Name = "tasks",
+            Key = t => t.Id,
+            FetchChanges = async (since, ct) => await http.GetFromJsonAsync($"api/tasks/changes?since={since}", AppJson.Default.SyncBatchTaskRowGuid, ct),
+            RefetchInterval = TimeSpan.FromMinutes(1),
+        });
+        await tasks.PreloadAsync(Wait.Token).Soon();
+        Assert.Equal([row], tasks.ToList());
+        await tasks.RefreshAsync(Wait.Token).Soon();
+        Assert.Empty(tasks.ToList());
+        Assert.Equal(["/api/tasks/changes?since=", "/api/tasks/changes?since=17"], asked);
+    }
+
+    private sealed class Answers(Func<HttpRequestMessage, HttpContent> answer) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = answer(request) });
     }
 
     // ---- Encrypt what is stored: CodecTests uses it ----
