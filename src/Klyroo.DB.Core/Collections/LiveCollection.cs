@@ -49,6 +49,7 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
 
     internal LiveCollection(LiveDb db, CollectionOptions<T, TKey> options) : base(db)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(options.SchemaVersion);
         _options = options;
         _comparer = options.Comparer ?? EqualityComparer<T>.Default;
         _source = options.CreateSource();
@@ -85,6 +86,8 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
     private bool IsDurable => _options.PersistWith is not null && Db.Options.Storage is not null;
 
     bool IEngineCollection.IsDurable => IsDurable;
+
+    bool IEngineCollection.DiscardsUnreadableWrites => _options.SchemaMismatchPolicy == StoredSchemaMismatchPolicy.DiscardRowsAndWrites;
 
     Task IEngineCollection.Ready => Db.Locked(() => _ready.Task);
 
@@ -373,31 +376,24 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
     /// <summary>Shows the rows of the last run of the app while the source loads the current ones.</summary>
     private async Task HydrateAsync()
     {
-        IReadOnlyList<StoredRow> stored;
+        var rows = new List<T>();
+        var errors = new List<Exception>();
         try
         {
-            stored = await Db.UseStorageAsync(storage => storage.LoadRowsAsync(Name, CancellationToken.None)).ConfigureAwait(false);
+            // One operation: a row saved meanwhile must not be replaced by the migration of the one before it.
+            await Db.UseStorageAsync(async storage =>
+            {
+                await ReadRowsAsync(storage, rows, errors).ConfigureAwait(false);
+                return true;
+            }).ConfigureAwait(false);
         }
         catch (Exception error) when (_source is not null)
         {
             // The rows come from the server anyway.
+            errors.Add(error);
+        }
+        foreach (var error in errors)
             Db.ReportError(error);
-            stored = [];
-        }
-        var rows = new List<T>(stored.Count);
-        foreach (var row in stored)
-        {
-            try
-            {
-                if (JsonSerializer.Deserialize(row.Json, _options.PersistWith!) is { } value)
-                    rows.Add(value);
-            }
-            catch (JsonException error)
-            {
-                // Left in the storage: a version of the app that can read it may come back.
-                Db.ReportError(new InvalidDataException($"A stored row of the collection \"{Name}\" cannot be read: {row.Key}.", error));
-            }
-        }
         Db.TryCommit(() =>
         {
             _hydrated = true;
@@ -413,6 +409,67 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
                 SetReady();
         });
     }
+
+    /// <summary>Reads the stored rows, and writes back at once those that an earlier version of the app stored.</summary>
+    private async ValueTask ReadRowsAsync(ILiveStorage storage, List<T> rows, List<Exception> errors)
+    {
+        var migrated = new List<StoredRow>();
+        var deletes = new HashSet<string>();
+        var unreadable = new List<(string Key, Exception Error)>();
+        foreach (var stored in await storage.LoadRowsAsync(Name, CancellationToken.None).ConfigureAwait(false))
+        {
+            try
+            {
+                var row = ReadStored(stored.Json, stored.Version);
+                if (stored.Version != _options.SchemaVersion)
+                {
+                    var written = ToStored(row);
+                    migrated.Add(written);
+                    // The migration can change the key, or its text.
+                    if (written.Key != stored.Key)
+                        deletes.Add(stored.Key);
+                }
+                rows.Add(row);
+            }
+            catch (Exception error)
+            {
+                unreadable.Add((stored.Key, error));
+                if (_options.SchemaMismatchPolicy != StoredSchemaMismatchPolicy.Keep)
+                    deletes.Add(stored.Key);
+            }
+        }
+        if (unreadable is [var first, ..])
+        {
+            errors.Add(new InvalidDataException(
+                $"{unreadable.Count} stored rows of the collection \"{Name}\" cannot be read. The first one is {first.Key}: {first.Error.Message}", first.Error));
+        }
+        deletes.ExceptWith(migrated.Select(row => row.Key));
+        if (migrated.Count == 0 && deletes.Count == 0)
+            return;
+        try
+        {
+            await storage.SaveRowsAsync(Name, migrated, [.. deletes], CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            // The rows are read all the same, and migrated again at the next start.
+            errors.Add(error);
+        }
+    }
+
+    /// <summary>A stored row as the app knows it today. Throws when it cannot be read.</summary>
+    private T ReadStored(string json, int version)
+    {
+        if (version == _options.SchemaVersion)
+            return JsonSerializer.Deserialize(json, _options.PersistWith!) ?? throw new JsonException("The row is null.");
+        if (version > _options.SchemaVersion)
+            throw new InvalidDataException($"It was stored by a more recent version of the app: its version is {version}, and the collection is at {_options.SchemaVersion}.");
+        if (_options.MigrateRow is not { } migrate)
+            throw new InvalidDataException($"Its version is {version}, the collection is at {_options.SchemaVersion}, and has no MigrateRow.");
+        return migrate(version, JsonElement.Parse(json)) ?? throw new InvalidDataException($"MigrateRow returned null for a row of the version {version}.");
+    }
+
+    private StoredRow ToStored(T row) => new(KeyText(_options.Key(row)), Json(row)!) { Version = _options.SchemaVersion };
 
     // ---- What the source writes ----
 
@@ -742,16 +799,20 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
         }
     }
 
-    internal StoredMutation Store(LiveMutation<T, TKey> mutation) => new(Name, mutation.Kind, Json(mutation.Original), Json(mutation.Modified));
+    internal StoredMutation Store(LiveMutation<T, TKey> mutation) =>
+        new(Name, mutation.Kind, Json(mutation.Original), Json(mutation.Modified)) { Version = _options.SchemaVersion };
 
     private string? Json(T? row) => row is null ? null : JsonSerializer.Serialize(row, _options.PersistWith!);
 
     void IEngineCollection.Restore(LiveTransaction transaction, StoredMutation stored)
     {
-        var original = stored.Original is null ? default : JsonSerializer.Deserialize(stored.Original, _options.PersistWith!);
-        var modified = stored.Modified is null ? default : JsonSerializer.Deserialize(stored.Modified, _options.PersistWith!);
+        var original = Read(stored.Original);
+        var modified = Read(stored.Modified);
         var row = stored.Kind == MutationKind.Delete ? original : modified;
         Add(new(this, transaction, stored.Kind, _options.Key(row ?? throw new JsonException("The row is missing.")), original, modified));
+
+        // MigrateRow is a lambda of the app, and this is the lock.
+        T? Read(string? json) => json is null ? default : Db.RunLambda(text => ReadStored(text, stored.Version), json);
     }
 
     // ---- What the views see ----
@@ -823,8 +884,7 @@ public sealed class LiveCollection<T, TKey> : LiveQuery<T>, IEngineCollection<T>
         _unsaved.Clear();
         Db.Post(() => Db.Observe(Db.UseStorageAsync(async storage =>
         {
-            var rows = upserts.ConvertAll(row => new StoredRow(KeyText(_options.Key(row)), Json(row)!));
-            await storage.SaveRowsAsync(Name, rows, deletes, CancellationToken.None).ConfigureAwait(false);
+            await storage.SaveRowsAsync(Name, upserts.ConvertAll(ToStored), deletes, CancellationToken.None).ConfigureAwait(false);
             return true;
         })));
     }

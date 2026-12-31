@@ -7,6 +7,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Versions of stored rows: `CollectionOptions.SchemaVersion`, `MigrateRow` for the rows and the waiting writes of an earlier release of the app, and `SchemaMismatchPolicy` (`StoredSchemaMismatchPolicy`) for those that cannot be read. `StoredRow` and `StoredMutation` have a `Version`.
+
+### Changed
+
+- `SqliteLiveStorage` writes the version 2 of its file. A file of 0.1.0-preview.4 is upgraded when it is opened, with its rows and its waiting writes. The IndexedDB storage needs no upgrade.
+- **Breaking:** 0.1.0-preview.4 cannot open a SQLite file after this release has opened it.
+- **Breaking:** an `ILiveStorage` of your own must store and give back `StoredRow.Version`. `StoredMutation.Version` is in the JSON of `LiveStorageJsonContext`.
+- The stored rows of a collection that cannot be read are reported to `BackgroundError` in one error, with their number, instead of one error each.
+
 ## [0.1.0-preview.4]
 
 The first release. It has the version of the other Klyroo packages.

@@ -11,6 +11,8 @@ const committed = (transaction) => new Promise((resolve, reject) => {
 });
 
 export async function open(name) {
+  // A new property of a record needs no other version of the database: a record without it is at version 0. Keep it so while you can. Another version waits
+  // until every tab with the last release of the app is closed, and neither rows nor writes would load meanwhile.
   const request = indexedDB.open(`klyroo-db:${name}`, 1);
   request.onupgradeneeded = () => {
     // seq keeps the order of the first write; the unique indexes find a record by its own key.
@@ -53,7 +55,7 @@ export async function open(name) {
     async loadRows(collection) {
       const store = db.transaction("rows").objectStore("rows");
       const records = await done(store.index("collection").getAll(collection));
-      return JSON.stringify(records.map(({ key, json }) => ({ key, json })));
+      return JSON.stringify(records.map(({ key, json, version = 0 }) => ({ key, json, version })));
     },
 
     async saveRows(collection, upserts, deletes) {

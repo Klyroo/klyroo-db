@@ -504,7 +504,7 @@ public class LiveDb : IAsyncDisposable, IDisposable
         }
         transaction.MarkSent();
         if (transaction.IsDurable)
-            Observe(ForgetStoredAsync(transaction));
+            Observe(ForgetStoredAsync(transaction.Id));
 
         await Task.WhenAll(Locked(() => transaction.Collections.ToArray()).Select(c => c.RefreshAfterWriteAsync(transaction, _stopping.Token))).ConfigureAwait(false);
         if (!TryCommit(() => Complete(transaction)))
@@ -601,7 +601,7 @@ public class LiveDb : IAsyncDisposable, IDisposable
                 Forget(ended);
                 PostLast(ended.Finish);
                 if (ended.IsDurable)
-                    Post(() => Observe(ForgetStoredAsync(ended)));
+                    Post(() => Observe(ForgetStoredAsync(ended.Id)));
                 if (ended.State == TransactionState.Failed)
                     PostLast(() => TransactionFailed?.Invoke(this, ended));
             }
@@ -614,7 +614,7 @@ public class LiveDb : IAsyncDisposable, IDisposable
             (transaction.State, transaction.Error) = (state, error);
             transaction.Finish();
             if (transaction.IsDurable)
-                Observe(ForgetStoredAsync(transaction));
+                Observe(ForgetStoredAsync(transaction.Id));
         }
         return done || !committed;
     }
@@ -667,9 +667,9 @@ public class LiveDb : IAsyncDisposable, IDisposable
         transaction.MarkStored();
     }
 
-    private Task<bool> ForgetStoredAsync(LiveTransaction transaction) => UseStorageAsync(async storage =>
+    private Task<bool> ForgetStoredAsync(Guid id) => UseStorageAsync(async storage =>
     {
-        await storage.RemoveTransactionAsync(transaction.Id, CancellationToken.None).ConfigureAwait(false);
+        await storage.RemoveTransactionAsync(id, CancellationToken.None).ConfigureAwait(false);
         return true;
     });
 
@@ -713,17 +713,22 @@ public class LiveDb : IAsyncDisposable, IDisposable
                 continue;
             _unclaimed.Remove(stored);
             var transaction = new LiveTransaction(this, stored.Id, stored.CreatedAt) { IsRestored = true, IsDurable = true, State = TransactionState.Pending };
+            IEngineCollection? reading = null;
             try
             {
                 foreach (var mutation in stored.Mutations)
-                    _collections[mutation.Collection].Restore(transaction, mutation);
+                    (reading = _collections[mutation.Collection]).Restore(transaction, mutation);
             }
             catch (Exception error)
             {
-                // It stays in the storage: a version of the app that can read it may come back.
+                // It stays in the storage, unless the app says otherwise: a version of the app that can read it may come back.
                 foreach (var collection in transaction.Collections.ToArray())
                     collection.Discard(transaction, [], []);
-                Post(() => ReportError(new InvalidDataException($"The stored transaction {stored.Id} cannot be read.", error)));
+                var discarded = reading is { DiscardsUnreadableWrites: true };
+                Post(() => ReportError(new InvalidDataException(
+                    $"The stored transaction {stored.Id} cannot be read{(discarded ? " and was deleted" : "")}: {error.Message}", error)));
+                if (discarded)
+                    Post(() => Observe(ForgetStoredAsync(stored.Id)));
                 continue;
             }
             transaction.MarkStored();

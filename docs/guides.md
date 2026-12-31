@@ -306,6 +306,37 @@ await db.ClearStorageAsync();
 
 It drops the writes that still wait, so check `db.PendingTransactions` first and warn the user.
 
+## Change the shape of a stored row
+
+A new property with a default value needs nothing: the rows of the last release are read, and the property has its default. When the old JSON no longer fits, raise `SchemaVersion` and say how to make a row of today from an old one:
+
+```csharp
+// The row of the last release, kept to read it. Add it to AppJson with [JsonSerializable].
+public sealed record PersonV0(int Id, string Name);
+
+// in the options of the collection
+PersistWith = AppJson.Default.Person,
+SchemaVersion = 1,
+MigrateRow = (version, json) =>
+{
+    var old = json.Deserialize(AppJson.Default.PersonV0)!;
+    var names = old.Name.Split(' ', 2);
+    return new(old.Id, names[0], names.ElementAtOrDefault(1) ?? "");
+},
+```
+
+What was stored before you set `SchemaVersion` has the version 0. The writes that still wait are migrated too, so a change made offline with the last release is sent with the new shape. After several releases, `switch` on `version`: an app can come from any of them.
+
+`SchemaMismatchPolicy` decides for what cannot be read, because `MigrateRow` is missing or throws, or because the user went back to an older release:
+
+| Policy | Rows | Waiting writes |
+| :--- | :--- | :--- |
+| `Keep` (default) | Stay in the storage, and come from the server | Stay in the storage, not sent |
+| `DiscardRows` | Deleted | Stay in the storage, not sent |
+| `DiscardRowsAndWrites` | Deleted | Deleted: what the user did offline is lost |
+
+In every case, `db.BackgroundError` says it. In a collection without a server, `DiscardRows` deletes the only copy.
+
 ## Bind a native .NET MAUI list
 
 `Klyroo.DB.Core` is enough. A view gives an observable list that updates row by row, on the thread that asked for it:
@@ -391,9 +422,9 @@ Override `RefreshAsync` when the source can load on demand: the collection await
 
 ## Write a storage
 
-`ILiveStorage` keeps two things: the rows of each collection (`StoredRow`, a key and its JSON) and the writes that wait (`StoredTransaction`, with one `StoredMutation` per row and its `MutationKind`). `LiveStorageJsonContext` serializes them without reflection. The database makes one call at a time, so a storage needs no lock of its own.
+`ILiveStorage` keeps two things: the rows of each collection (`StoredRow`, a key, its JSON and its version) and the writes that wait (`StoredTransaction`, with one `StoredMutation` per row and its `MutationKind`). `LiveStorageJsonContext` serializes them without reflection. The database makes one call at a time, so a storage needs no lock of its own.
 
-Read `SqliteLiveStorage` first: it is short, and shows the two rules that matter. A transaction that is saved again keeps its place, and a save returns when the data is safe.
+Read `SqliteLiveStorage` first: it is short, and shows the rules that matter. A transaction that is saved again keeps its place, a save returns when the data is safe, and every property of a record comes back as it was given.
 
 ## Test
 

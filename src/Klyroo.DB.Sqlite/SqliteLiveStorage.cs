@@ -8,7 +8,8 @@ namespace Klyroo.DB.Sqlite;
 /// </summary>
 public sealed class SqliteLiveStorage : ILiveStorage
 {
-    private const int SchemaVersion = 1;
+    // 1: 0.1.0-preview.4. 2: Rows.Version.
+    private const int SchemaVersion = 2;
 
     private readonly string _connectionString;
     private SqliteConnection? _connection;
@@ -32,11 +33,11 @@ public sealed class SqliteLiveStorage : ILiveStorage
     public ValueTask<IReadOnlyList<StoredRow>> LoadRowsAsync(string collection, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        using var command = Command("SELECT Key, Json FROM Rows WHERE Collection = $collection ORDER BY Seq", ("$collection", collection));
+        using var command = Command("SELECT Key, Json, Version FROM Rows WHERE Collection = $collection ORDER BY Seq", ("$collection", collection));
         using var reader = command.ExecuteReader();
         var rows = new List<StoredRow>();
         while (reader.Read())
-            rows.Add(new(reader.GetString(0), reader.GetString(1)));
+            rows.Add(new(reader.GetString(0), reader.GetString(1)) { Version = reader.GetInt32(2) });
         return ValueTask.FromResult<IReadOnlyList<StoredRow>>(rows);
     }
 
@@ -59,12 +60,16 @@ public sealed class SqliteLiveStorage : ILiveStorage
         if (upserts.Count > 0)
         {
             using var upsert = Command(
-                "INSERT INTO Rows (Collection, Key, Json) VALUES ($collection, $key, $json) ON CONFLICT (Collection, Key) DO UPDATE SET Json = excluded.Json",
-                ("$collection", collection), ("$key", ""), ("$json", ""));
+                """
+                INSERT INTO Rows (Collection, Key, Json, Version) VALUES ($collection, $key, $json, $version)
+                ON CONFLICT (Collection, Key) DO UPDATE SET Json = excluded.Json, Version = excluded.Version
+                """,
+                ("$collection", collection), ("$key", ""), ("$json", ""), ("$version", 0));
             foreach (var row in upserts)
             {
                 upsert.Parameters["$key"].Value = row.Key;
                 upsert.Parameters["$json"].Value = row.Json;
+                upsert.Parameters["$version"].Value = row.Version;
                 upsert.ExecuteNonQuery();
             }
         }
@@ -123,7 +128,7 @@ public sealed class SqliteLiveStorage : ILiveStorage
         return ValueTask.CompletedTask;
     }
 
-    private SqliteCommand Command(string text, params ReadOnlySpan<(string Name, string Value)> parameters)
+    private SqliteCommand Command(string text, params ReadOnlySpan<(string Name, object Value)> parameters)
     {
         var command = Open().CreateCommand();
         command.CommandText = text;
@@ -148,13 +153,22 @@ public sealed class SqliteLiveStorage : ILiveStorage
             if (version > SchemaVersion)
                 throw new InvalidOperationException($"The file {Path} was written by a more recent version of Klyroo.DB.Sqlite.");
             // Write-ahead logging: a commit is one append, and a crash never leaves half a transaction.
-            command.CommandText = $"""
-                PRAGMA journal_mode = WAL;
-                CREATE TABLE IF NOT EXISTS Rows (Seq INTEGER PRIMARY KEY, Collection TEXT NOT NULL, Key TEXT NOT NULL, Json TEXT NOT NULL, UNIQUE (Collection, Key));
-                CREATE TABLE IF NOT EXISTS Transactions (Seq INTEGER PRIMARY KEY AUTOINCREMENT, Id TEXT NOT NULL UNIQUE, Json TEXT NOT NULL);
-                PRAGMA user_version = {SchemaVersion};
-                """;
+            command.CommandText = "PRAGMA journal_mode = WAL";
             command.ExecuteNonQuery();
+            if (version < SchemaVersion)
+            {
+                // All or nothing: a crash in the middle leaves the file at the version it had.
+                using var upgrade = connection.BeginTransaction();
+                command.Transaction = upgrade;
+                command.CommandText = $"""
+                    CREATE TABLE IF NOT EXISTS Rows (Seq INTEGER PRIMARY KEY, Collection TEXT NOT NULL, Key TEXT NOT NULL, Json TEXT NOT NULL, UNIQUE (Collection, Key));
+                    CREATE TABLE IF NOT EXISTS Transactions (Seq INTEGER PRIMARY KEY AUTOINCREMENT, Id TEXT NOT NULL UNIQUE, Json TEXT NOT NULL);
+                    ALTER TABLE Rows ADD COLUMN Version INTEGER NOT NULL DEFAULT 0;
+                    PRAGMA user_version = {SchemaVersion};
+                    """;
+                command.ExecuteNonQuery();
+                upgrade.Commit();
+            }
         }
         catch
         {

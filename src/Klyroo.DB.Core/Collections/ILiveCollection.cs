@@ -51,6 +51,9 @@ internal interface IEngineCollection : ILiveCollection
     /// <summary>Whether the rows and the pending writes are kept in the storage.</summary>
     bool IsDurable { get; }
 
+    /// <summary>Whether a waiting write that cannot be read is deleted from the storage.</summary>
+    bool DiscardsUnreadableWrites { get; }
+
     /// <summary>Whether a source or a handler takes part in a write of this kind.</summary>
     bool HasHandler(MutationKind kind);
 
@@ -79,7 +82,7 @@ internal interface IEngineCollection : ILiveCollection
     /// <summary>Locked. Computes the visible rows again where something changed.</summary>
     void Flush(Tick tick);
 
-    /// <summary>Locked. Puts a mutation read from the storage back in place.</summary>
+    /// <summary>Locked. Puts a mutation read from the storage back in place. Throws when it cannot be read.</summary>
     void Restore(LiveTransaction transaction, StoredMutation stored);
 
     void Resume();

@@ -1,7 +1,24 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
 namespace Klyroo.DB;
+
+/// <summary>What becomes of what is in the storage and that the app can no longer read. In every case <see cref="LiveDb.BackgroundError"/> says it.</summary>
+public enum StoredSchemaMismatchPolicy
+{
+    /// <summary>
+    /// It stays in the storage, out of the way: a version of the app that can read it may come back. The rows come from the server again, and a waiting write is
+    /// not sent.
+    /// </summary>
+    Keep,
+
+    /// <summary>The rows are deleted from the storage. Waiting writes are kept there, as with <see cref="Keep"/>: they are the only copy of what the user did.</summary>
+    DiscardRows,
+
+    /// <summary>The rows are deleted from the storage, and the waiting writes with them. What the user did offline is lost.</summary>
+    DiscardRowsAndWrites,
+}
 
 /// <summary>
 /// Describes a collection. This class on its own makes a local collection, whose rows live in the app: a selection, a draft, a preference.
@@ -47,6 +64,25 @@ public class CollectionOptions<T, TKey> where TKey : notnull
     /// <c>AppJsonContext.Default.Todo</c>. Without a storage it does nothing.
     /// </summary>
     public JsonTypeInfo<T>? PersistWith { get; init; }
+
+    /// <summary>
+    /// The version of the shape of the rows in the storage. Raise it when a release of the app changes the row in a way that the JSON of the last one cannot be
+    /// read, and give <see cref="MigrateRow"/>. The default is 0, which is also the version of what was stored before you set it.
+    /// </summary>
+    public int SchemaVersion { get; init; }
+
+    /// <summary>
+    /// Makes a row of today from one that an earlier version of the app stored: it receives the version and the JSON. It runs at startup, once per stored row and per
+    /// row of a waiting write, and the result is stored with the current version. Throw when the row cannot be migrated: <see cref="SchemaMismatchPolicy"/> then
+    /// decides. Keep it pure: it can run inside the lock of the database.
+    /// </summary>
+    public Func<int, JsonElement, T>? MigrateRow { get; init; }
+
+    /// <summary>
+    /// What becomes of a stored row that cannot be read: it has another version and there is no <see cref="MigrateRow"/>, the migration throws, or the JSON is
+    /// not the one of a row. The default is <see cref="StoredSchemaMismatchPolicy.Keep"/>.
+    /// </summary>
+    public StoredSchemaMismatchPolicy SchemaMismatchPolicy { get; init; }
 
     /// <summary>The text of a key in the storage, unique per key. The default is the invariant text of the key.</summary>
     public Func<TKey, string>? KeyText { get; init; }
