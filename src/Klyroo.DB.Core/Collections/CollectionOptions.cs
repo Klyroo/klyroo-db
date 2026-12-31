@@ -1,7 +1,24 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
 namespace Klyroo.DB;
+
+/// <summary>What becomes of what is in the storage and that the app can no longer read. In every case <see cref="LiveDb.BackgroundError"/> says it.</summary>
+public enum StoredSchemaMismatchPolicy
+{
+    /// <summary>
+    /// It stays in the storage, out of the way: a version of the app that can read it may come back. The rows come from the server again, and a waiting write is
+    /// not sent.
+    /// </summary>
+    Keep,
+
+    /// <summary>The rows are deleted from the storage. Waiting writes are kept there, as with <see cref="Keep"/>: they are the only copy of what the user did.</summary>
+    DiscardRows,
+
+    /// <summary>The rows are deleted from the storage, and the waiting writes with them. What the user did offline is lost.</summary>
+    DiscardRowsAndWrites,
+}
 
 /// <summary>
 /// Describes a collection. This class on its own makes a local collection, whose rows live in the app: a selection, a draft, a preference.
@@ -43,10 +60,47 @@ public class CollectionOptions<T, TKey> where TKey : notnull
     public Func<MutationContext<T, TKey>, CancellationToken, Task>? OnDelete { get; init; }
 
     /// <summary>
+    /// Decides what to do when the server refuses a write because somebody else changed the row: the handler threw <see cref="MutationContext{T,TKey}.Conflict"/>,
+    /// or an <see cref="HttpRequestException"/> with the status 409 or 412. The rows are loaded again first, unless the handler gave them. Without it, such an answer is a
+    /// refusal like another: the write is rolled back, and <see cref="LiveDb.TransactionFailed"/> says it.
+    /// </summary>
+    /// <remarks>
+    /// The function is called outside the lock, once per row in conflict, and again if the server refuses the result. Nothing is lost when it throws: the
+    /// conflict then waits as with <see cref="LiveConflict{T,TKey}.DeferToUser"/>.
+    /// </remarks>
+    public Func<LiveConflict<T, TKey>, CancellationToken, Task<ConflictResolution<T>>>? OnConflict { get; init; }
+
+    /// <summary>
+    /// The version of a row as the server gave it: an ETag, a <c>rowversion</c>, a number. A handler sends the one of <see cref="LiveMutation{T,TKey}.VersionTag"/> in
+    /// <c>If-Match</c>, so that the server can refuse a change made on an old row. With it, a write waits until the rows are loaded after the write of the same
+    /// row before it, whose version it needs.
+    /// </summary>
+    public Func<T, string?>? VersionTag { get; init; }
+
+    /// <summary>
     /// Keeps the rows, and the writes that wait for the server, in <see cref="LiveDbOptions.Storage"/>. Give the source-generated type information of the row:
     /// <c>AppJsonContext.Default.Todo</c>. Without a storage it does nothing.
     /// </summary>
     public JsonTypeInfo<T>? PersistWith { get; init; }
+
+    /// <summary>
+    /// The version of the shape of the rows in the storage. Raise it when a release of the app changes the row in a way that the JSON of the last one cannot be
+    /// read, and give <see cref="MigrateRow"/>. The default is 0, which is also the version of what was stored before you set it.
+    /// </summary>
+    public int SchemaVersion { get; init; }
+
+    /// <summary>
+    /// Makes a row of today from one that an earlier version of the app stored: it receives the version and the JSON. It runs at startup, once per stored row and per
+    /// row of a waiting write, and the result is stored with the current version. Throw when the row cannot be migrated: <see cref="SchemaMismatchPolicy"/> then
+    /// decides. Keep it pure: it can run inside the lock of the database.
+    /// </summary>
+    public Func<int, JsonElement, T>? MigrateRow { get; init; }
+
+    /// <summary>
+    /// What becomes of a stored row that cannot be read: it has another version and there is no <see cref="MigrateRow"/>, the migration throws, or the JSON is
+    /// not the one of a row. The default is <see cref="StoredSchemaMismatchPolicy.Keep"/>.
+    /// </summary>
+    public StoredSchemaMismatchPolicy SchemaMismatchPolicy { get; init; }
 
     /// <summary>The text of a key in the storage, unique per key. The default is the invariant text of the key.</summary>
     public Func<TKey, string>? KeyText { get; init; }

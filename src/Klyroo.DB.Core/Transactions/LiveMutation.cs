@@ -37,6 +37,9 @@ public abstract class LiveMutation
     /// <summary>The clock of the database at the last write.</summary>
     internal long WrittenAt { get; set; }
 
+    /// <summary>Whether it waits for the user to decide about a conflict.</summary>
+    internal abstract bool IsConflicted { get; }
+
     /// <summary>The mutation for the storage. Throws when the row cannot be written as JSON.</summary>
     internal abstract StoredMutation ToStored();
 }
@@ -62,6 +65,23 @@ public sealed class LiveMutation<T, TKey> : LiveMutation where TKey : notnull
 
     /// <summary>The row after the transaction. The default value for a delete.</summary>
     public T? Modified { get; internal set; }
+
+    /// <summary>
+    /// The version of the row that was changed, from <see cref="CollectionOptions{T,TKey}.VersionTag"/>: send it in <c>If-Match</c>. <see langword="null"/> for an
+    /// insert, and without that option.
+    /// </summary>
+    public string? VersionTag => Kind == MutationKind.Insert || Original is null ? null : _collection.TagOf(Original);
+
+    /// <summary>What the handler that accepted it said, or null: not sent yet, or sent by the function of the transaction.</summary>
+    internal MutationContext<T, TKey>? Answer { get; set; }
+
+    /// <summary>How far the rows of the collection went when it was first sent.</summary>
+    internal CursorPoint? SentFrom { get; set; }
+
+    /// <summary>The conflict that waits for the user.</summary>
+    internal LiveConflict<T, TKey>? Conflict { get; set; }
+
+    internal override bool IsConflicted => Conflict is not null;
 
     /// <summary>The lambdas of the updates, to apply them to another row when an earlier write is refused. Null for a mutation read from the storage.</summary>
     internal Func<T, T>? Change { get; set; }
@@ -96,6 +116,20 @@ public sealed class MutationContext<T, TKey> where TKey : notnull
     /// <summary>The keys of the rows.</summary>
     public IEnumerable<TKey> Keys => Mutations.Select(m => m.Key);
 
+    /// <summary>
+    /// Says that the server refused the write because somebody else changed the row. Throw the result: <c>throw m.Conflict(await answer.Content.ReadFromJsonAsync&lt;Todo&gt;(ct))</c>.
+    /// </summary>
+    /// <param name="rows">
+    /// The rows in conflict as the server has them, when its answer contains them, so they need not be loaded again. Without any, the collection loads its rows
+    /// and finds those that changed.
+    /// </param>
+    /// <returns>The error to throw. <see cref="CollectionOptions{T,TKey}.OnConflict"/> then decides.</returns>
+    public LiveConflictException Conflict(params IEnumerable<T> rows)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        return new() { Rows = (T[])[.. rows] };
+    }
+
     internal bool IsConfirmed { get; private set; }
 
     internal List<T> Confirmed { get; } = [];
@@ -105,7 +139,8 @@ public sealed class MutationContext<T, TKey> where TKey : notnull
 
     /// <summary>
     /// Gives the rows as the server stored them, with the values it computed, so they need not be loaded again. For an insert, they replace the inserted rows,
-    /// even under another key.
+    /// even under another key. In a handler that makes one request per row, call it after each: if a later one fails and the transaction is sent again, the rows
+    /// already confirmed are not.
     /// </summary>
     /// <param name="rows">The rows of the server.</param>
     public void Confirm(params IEnumerable<T> rows)

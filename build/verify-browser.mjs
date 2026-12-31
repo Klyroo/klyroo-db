@@ -1,4 +1,5 @@
-// Drives the published examples/WasmTodoExample in a real browser: offline writes, reloads, tabs and refusals, on IndexedDB and Web Locks.
+// Drives the published examples/WasmTodoExample in a real browser: offline writes, reloads, tabs, refusals and the upgrade of an older database, on
+// IndexedDB and Web Locks.
 //
 //   dotnet publish examples/WasmTodoExample -c Release -o artifacts/wasm
 //   node build/verify-browser.mjs <path of the playwright module> artifacts/wasm/wwwroot [chromium|firefox|webkit]
@@ -36,6 +37,7 @@ function api(request, response, id) {
 const server = http.createServer((request, response) => {
   const { pathname } = new URL(request.url, "http://localhost");
   if (pathname.startsWith("/api/todos")) return api(request, response, pathname.split("/")[3]);
+  if (pathname === "/blank") return response.writeHead(200, { "content-type": "text/html" }).end("<!DOCTYPE html>");
   let file = path.join(root, path.normalize(pathname));
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(root, "index.html");
   response.writeHead(200, { "content-type": types[path.extname(file)] ?? "application/octet-stream" });
@@ -46,7 +48,7 @@ await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 // ---- The page ----
 
 const browser = await playwright[engine].launch();
-const context = await browser.newContext();
+let context = await browser.newContext();
 const errors = [];
 let failures = 0;
 
@@ -163,6 +165,64 @@ try {
     return isSent("left");
   }), log);
   check("each write was sent once", log.filter(entry => /orphan|left/.test(entry)).length === 2, log);
+
+  // ---- A database that 0.1.0-preview.4 wrote: its stores, and records without a version ----
+
+  await context.close();
+  context = await browser.newContext();
+  rows.clear();
+  up = false;
+  const blank = await context.newPage();
+  await blank.goto(`http://127.0.0.1:${server.address().port}/blank`);
+  await blank.evaluate(async () => {
+    const settled = request => new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+    const request = indexedDB.open("klyroo-db:wasm-todo-example", 1);
+    request.onupgradeneeded = () => {
+      const rows = request.result.createObjectStore("rows", { keyPath: "seq", autoIncrement: true });
+      rows.createIndex("collection", "collection");
+      rows.createIndex("key", ["collection", "key"], { unique: true });
+      request.result.createObjectStore("transactions", { keyPath: "seq", autoIncrement: true }).createIndex("id", "id", { unique: true });
+    };
+    const db = await settled(request);
+    const todo = (id, title) => JSON.stringify({ id, title, done: false, createdAt: "2026-12-31T10:00:00+00:00" });
+    const [first, second, write] = ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003"];
+    const transaction = db.transaction(["rows", "transactions"], "readwrite");
+    transaction.objectStore("rows").put({ collection: "todos", key: first, json: todo(first, "old row") });
+    transaction.objectStore("transactions").put({
+      id: write,
+      json: JSON.stringify({ id: write, createdAt: "2026-12-31T10:00:00+00:00", mutations: [{ collection: "todos", kind: "Insert", original: null, modified: todo(second, "old write") }] }),
+      owner: "klyroo-db:wasm-todo-example:a tab that is gone",
+    });
+    await new Promise(resolve => { transaction.oncomplete = resolve; });
+    db.close();
+  });
+  page = await open();
+  await summary(page, "2 open, 1 waiting");
+  check("a database of the last release keeps its rows and its writes", same((await titles(page)).sort(), ["old row", "old write"]), await titles(page));
+  up = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await summary(page, "1 open, 0 waiting");
+  check("its waiting write is sent", same([...rows.values()].map(row => row.title), ["old write"]), [...rows.values()]);
+
+  const versions = await blank.evaluate(async () => {
+    const storage = await (await import("/_content/Klyroo.DB/klyroo-db.js")).open("versions");
+    await storage.saveRows("todos", JSON.stringify([{ key: "1", json: "{}", version: 2 }, { key: "2", json: "{}" }]), []);
+    const result = await storage.loadRows("todos");
+    storage.close();
+    return result;
+  });
+  check("a row keeps its version", versions === '[{"key":"1","json":"{}","version":2},{"key":"2","json":"{}","version":0}]', versions);
+
+  // The row in which a collection keeps its cursor: it is replaced in the same operation as the others, and its key has a line break.
+  const cursors = await blank.evaluate(async () => {
+    const storage = await (await import("/_content/Klyroo.DB/klyroo-db.js")).open("cursors");
+    await storage.saveRows("todos", JSON.stringify([{ key: "1", json: "{}" }, { key: "\nklyroo:cursor:a", json: '"17"' }]), []);
+    await storage.saveRows("todos", JSON.stringify([{ key: "\nklyroo:cursor:b", json: '"18"' }]), ["\nklyroo:cursor:a"]);
+    const result = JSON.parse(await storage.loadRows("todos")).map(row => row.key + row.json);
+    storage.close();
+    return result;
+  });
+  check("a cursor is replaced with the rows", same(cursors, ["1{}", '\nklyroo:cursor:b"18"']), cursors);
 
   check("no error in the console", errors.length === 0, errors);
 } catch (error) {

@@ -46,17 +46,25 @@ public interface ILiveCollection
 }
 
 /// <summary>What the database needs from a collection. The methods marked "locked" run inside the lock of the database.</summary>
-internal interface IEngineCollection : ILiveCollection
+internal interface IEngineCollection : ILiveCollection, IEngineInput
 {
     /// <summary>Whether the rows and the pending writes are kept in the storage.</summary>
     bool IsDurable { get; }
 
+    /// <summary>Whether a waiting write that cannot be read is deleted from the storage.</summary>
+    bool DiscardsUnreadableWrites { get; }
+
     /// <summary>Whether a source or a handler takes part in a write of this kind.</summary>
     bool HasHandler(MutationKind kind);
 
-    void Acquire();
+    /// <summary>Whether the app decides what to do with a conflict.</summary>
+    bool ResolvesConflicts { get; }
 
-    void Release();
+    /// <summary>Whether a write needs the version that the write before it gave to the row.</summary>
+    bool HasVersionTags { get; }
+
+    /// <summary>Locked. The transaction is about to be sent.</summary>
+    void MarkSending(LiveTransaction transaction);
 
     /// <summary>Calls the handlers for the mutations of a transaction. A handler that already succeeded in an earlier attempt is not called again.</summary>
     Task SendAsync(LiveTransaction transaction, CancellationToken cancellationToken);
@@ -64,11 +72,16 @@ internal interface IEngineCollection : ILiveCollection
     /// <summary>After a write reached the server: asks the source for the rows the server now has, if it can give them. Never fails.</summary>
     Task RefreshAfterWriteAsync(LiveTransaction transaction, CancellationToken cancellationToken);
 
-    /// <summary>Completes with the first load.</summary>
-    Task Ready { get; }
+    /// <summary>Finds the rows in conflict, and asks the app about each. Throws when the rows of the server cannot be loaded and must be asked for later.</summary>
+    /// <param name="transaction">The transaction that the server refused.</param>
+    /// <param name="kind">The handler that failed, or null for the function of the transaction.</param>
+    /// <param name="error">The answer of the server.</param>
+    /// <param name="cancellationToken">Canceled when the transaction or the database ends.</param>
+    /// <returns>What applies the answers, in the lock.</returns>
+    Task<ApplyResolution> AskAsync(LiveTransaction transaction, MutationKind? kind, Exception error, CancellationToken cancellationToken);
 
     /// <summary>Locked. Turns the remaining optimistic changes of a transaction into rows of the collection.</summary>
-    void Settle(LiveTransaction transaction);
+    void Settle(LiveTransaction transaction, ICollection<LiveTransaction> rebased);
 
     /// <summary>Locked. Drops the optimistic changes of a transaction, and gives the transactions that cannot stand without it.</summary>
     void Discard(LiveTransaction transaction, ICollection<LiveTransaction> dependents, ICollection<LiveTransaction> rebased);
@@ -76,16 +89,16 @@ internal interface IEngineCollection : ILiveCollection
     /// <summary>Locked. The transactions that wrote the same rows as this one before it.</summary>
     IEnumerable<LiveTransaction> Predecessors(LiveTransaction transaction);
 
-    /// <summary>Locked. Computes the visible rows again where something changed.</summary>
-    void Flush(Tick tick);
-
-    /// <summary>Locked. Puts a mutation read from the storage back in place.</summary>
+    /// <summary>Locked. Puts a mutation read from the storage back in place. Throws when it cannot be read.</summary>
     void Restore(LiveTransaction transaction, StoredMutation stored);
 
     void Resume();
 
     void Stop();
 }
+
+/// <summary>Locked. Applies the decisions of the app about the conflicts of a transaction. Returns whether it gave a change up.</summary>
+internal delegate bool ApplyResolution(ICollection<LiveTransaction> dependents, ICollection<LiveTransaction> rebased);
 
 internal interface IEngineCollection<T> : IEngineCollection
 {

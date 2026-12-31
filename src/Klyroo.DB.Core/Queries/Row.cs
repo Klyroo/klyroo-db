@@ -70,6 +70,21 @@ internal sealed class SortKey<TValue>(TValue value, IComparer<TValue> comparer, 
     }
 }
 
+/// <summary>The place of a row in two queries that follow each other: the rows of the first one come first, each side in its own order.</summary>
+internal sealed class SideSortKey(bool isSecond, SortKey? inner) : SortKey
+{
+    private readonly bool _isSecond = isSecond;
+    private readonly SortKey? _inner = inner;
+
+    public override int CompareTo(SortKey other)
+    {
+        var that = (SideSortKey)other;
+        var bySide = _isSecond.CompareTo(that._isSecond);
+        // The rows of one side all have an order, or none has.
+        return bySide != 0 || _inner is null ? bySide : _inner.CompareTo(that._inner!);
+    }
+}
+
 /// <summary>The total order of the rows of a query: the sort keys, then the position.</summary>
 internal sealed class RowOrder<T> : IComparer<Row<T>>
 {

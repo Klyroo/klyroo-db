@@ -21,82 +21,11 @@ public class QueryCollectionOptions<T, TKey> : CollectionOptions<T, TKey> where 
     public int Retries { get; init; } = 3;
 
     /// <inheritdoc/>
-    protected internal override CollectionSource<T, TKey>? CreateSource() => new QuerySource<T, TKey>(this);
-}
-
-internal sealed class QuerySource<T, TKey>(QueryCollectionOptions<T, TKey> options) : CollectionSource<T, TKey> where TKey : notnull
-{
-    private readonly Lock _gate = new();
-    private TaskCompletionSource? _requested;
-    private Signal _wake = new();
-
-    /// <summary>Joins the next request, never the one in flight: that one may have read the server before the write that asks for the refresh.</summary>
-    protected internal override Task RefreshAsync(CancellationToken cancellationToken)
+    protected internal override CollectionSource<T, TKey>? CreateSource() => new PollingSource<T, TKey>(RefetchInterval, Retries, async (sync, cancellationToken) =>
     {
-        Task task;
-        lock (_gate)
-        {
-            task = (_requested ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
-            _wake.Set();
-        }
-        return task.WaitAsync(cancellationToken);
-    }
-
-    protected internal override void Resume()
-    {
-        lock (_gate)
-        {
-            _requested ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
-            _wake.Set();
-        }
-    }
-
-    protected internal override async Task RunAsync(CollectionSync<T, TKey> sync, CancellationToken cancellationToken)
-    {
-        while (true)
-        {
-            TaskCompletionSource? waiting;
-            Signal wake;
-            lock (_gate)
-            {
-                (waiting, _requested) = (_requested, null);
-                // A new signal: what is requested from now on is for the next turn.
-                wake = _wake = new();
-            }
-            try
-            {
-                await LoadAsync(sync, wake, cancellationToken).ConfigureAwait(false);
-                waiting?.TrySetResult();
-            }
-            catch (Exception error)
-            {
-                // Observed here: nobody may be waiting for a refresh that Resume asked for.
-                waiting?.TrySetException(error);
-                _ = waiting?.Task.Exception;
-                if (cancellationToken.IsCancellationRequested)
-                    return;
-                sync.Fail(error);
-            }
-            await wake.WaitAsync(options.RefetchInterval ?? Timeout.InfiniteTimeSpan, sync.TimeProvider, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    private async Task LoadAsync(CollectionSync<T, TKey> sync, Signal wake, CancellationToken cancellationToken)
-    {
-        for (var attempt = 1; ; attempt++)
-        {
-            var point = sync.BeginSnapshot();
-            try
-            {
-                var rows = await options.Fetch(cancellationToken).ConfigureAwait(false)
-                    ?? throw new InvalidOperationException($"The Fetch of the collection \"{options.Name}\" returned null. Return an empty list when there is no row.");
-                sync.Replace(rows, point);
-                return;
-            }
-            catch (Exception) when (attempt <= options.Retries && !cancellationToken.IsCancellationRequested)
-            {
-                await wake.WaitAsync(Backoff.Delay(attempt, TimeSpan.FromSeconds(30)), sync.TimeProvider, cancellationToken).ConfigureAwait(false);
-            }
-        }
-    }
+        var point = sync.BeginSnapshot();
+        var rows = await Fetch(cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException($"The Fetch of the collection \"{Name}\" returned null. Return an empty list when there is no row.");
+        sync.Replace(rows, point);
+    });
 }

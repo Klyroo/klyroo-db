@@ -12,7 +12,7 @@ Two answers of the server with the same content are not equal. Use a `record`; i
 
 **The view does not follow my search box**
 
-A query reads the variables it captures when a row changes, not when the variable does. Observe another query: see [Change a query when a value changes](guides.md#change-a-query-when-a-value-changes).
+A query reads the variables it captures when a row changes, not when the variable does. Put the text in a `LiveParameter`: see [Search and page](guides.md#search-and-page).
 
 **`KlyLive` starts again at each render**
 
@@ -30,17 +30,28 @@ A collection with a source needs `OnInsert`, `OnUpdate` or `OnDelete` for that k
 
 The server accepted it and does not return it: `Fetch` filters it out, or reads a replica that is late. Confirm the write with the answer of the server (`m.Confirm(...)`), or return the whole set.
 
+**`BackgroundError` says that stored rows cannot be read**
+
+The row changed shape since they were stored. Raise `SchemaVersion` and give `MigrateRow`: see [Change the shape of a stored row](guides.md#change-the-shape-of-a-stored-row).
+
+**"The file was written by a more recent version of Klyroo.DB.Sqlite"**
+
+An update of the package changed the file, then an older one opened it. An update keeps the rows and the waiting writes; there is no way back. Delete the file, or install the update again.
+
 **`InvalidOperationException` from the storage during prerendering**
 
 `BrowserLiveStorage` needs JavaScript. Set the storage in the WebAssembly project only.
 
+**A row deleted on the server stays in a `DeltaCollectionOptions` collection**
+
+The server did not say it: its answer needs the key in `Deletes`, or every row with `IsSnapshot`.
+
 ## Limitations
 
-- A collection is loaded whole and kept in memory. Split it by part, or page on the server with Klyroo.Table.
-- There is no conflict resolution: the last write that the server accepts wins. Check a version in your API and throw on 409 to refuse a stale one.
-- There is no right or full outer join, no union, and no recursive query.
-- Stored rows have no schema version. A new property needs a default value; a row that cannot be read is reported to `BackgroundError`, and left in the storage.
-- The storages do not encrypt.
+- A collection is loaded whole and kept in memory. [Load only what changed](guides.md#load-only-what-changed) after the first time, split it by part, or page on the server with Klyroo.Table.
+- By default, the last write that the server accepts wins. A conflict is seen only if your API compares versions: see [Resolve a conflict](guides.md#resolve-a-conflict).
+- There is no right or full outer join, and no recursive query.
+- The storages do not encrypt by themselves: see [Encrypt what is stored](guides.md#encrypt-what-is-stored).
 
 ## Questions
 

@@ -65,6 +65,74 @@ public class QueryFuzzTests
                       group r by r.City into g
                       orderby g.Sum(r => r.Amount) descending, g.Key
                       select $"{g.Key}:{g.Sum(r => r.Amount)}"),
+            ["concat of two orders"] = (
+            (o, c) => o.Where(x => x.Amount > 30).OrderByDescending(x => x.Amount).Select(x => $"{x.Tag}{x.Amount}").Concat(c.OrderBy(y => y.City).Select(y => $"{y.City}{y.Id}")),
+            (o, c) => o.Where(x => x.Amount > 30).OrderByDescending(x => x.Amount).Select(x => $"{x.Tag}{x.Amount}").Concat(c.OrderBy(y => y.City).Select(y => $"{y.City}{y.Id}"))),
+            ["concat with itself, three times, then page"] = (
+            (o, c) => o.Concat(o.OrderBy(x => x.Amount)).Concat(o.Where(x => x.Amount > 50)).Skip(4).Take(30).Select(x => $"{x.Id}:{x.Amount}"),
+            (o, c) => o.Concat(o.OrderBy(x => x.Amount)).Concat(o.Where(x => x.Amount > 50)).Skip(4).Take(30).Select(x => $"{x.Id}:{x.Amount}")),
+            ["concat then order"] = (
+            (o, c) => o.Select(x => (x.Tag, x.Id)).Concat(c.Select(y => (Tag: y.City ?? "", y.Id))).OrderBy(x => x.Tag).Select(x => $"{x}"),
+            (o, c) => o.Select(x => (x.Tag, x.Id)).Concat(c.Select(y => (Tag: y.City ?? "", y.Id))).OrderBy(x => x.Tag).Select(x => $"{x}")),
+            ["union"] = (
+            (o, c) => o.OrderBy(x => x.Amount).Select(x => x.Tag).Union(c.Select(y => y.City ?? "none")),
+            (o, c) => o.OrderBy(x => x.Amount).Select(x => x.Tag).Union(c.Select(y => y.City ?? "none"))),
+            ["from in a list of the row"] = (
+            (o, _) => from x in o orderby x.Tag from n in Enumerable.Range(x.Amount, x.Amount % 4) where n % 3 != 0 select $"{x.Id}:{n}",
+            (o, _) => from x in o orderby x.Tag from n in Enumerable.Range(x.Amount, x.Amount % 4) where n % 3 != 0 select $"{x.Id}:{n}"),
+            ["select many of a group"] = (
+            (o, _) => o.GroupBy(x => x.Tag).OrderByDescending(g => g.Key).SelectMany(g => g.Take(2)).Select(x => $"{x.Tag}:{x.Id}"),
+            (o, _) => o.GroupBy(x => x.Tag).OrderByDescending(g => g.Key).SelectMany(g => g.Take(2)).Select(x => $"{x.Tag}:{x.Id}")),
+            ["count"] = (
+            (o, _) => o.Where(x => x.Amount > 50).LiveCount().Query.Select(n => $"{n}"),
+            (o, _) => [$"{o.Count(x => x.Amount > 50)}"]),
+            ["any"] = (
+            (o, _) => o.Where(x => x.Amount > 97).LiveAny().Query.Select(n => $"{n}"),
+            (o, _) => [$"{o.Any(x => x.Amount > 97)}"]),
+            ["sum"] = (
+            (o, _) => o.LiveSum(x => x.Amount).Query.Select(n => $"{n}"),
+            (o, _) => [$"{o.Sum(x => x.Amount)}"]),
+            ["sum of decimals, zeros included"] = (
+            (o, _) => o.Where(x => x.Amount > 80).LiveSum(x => x.Amount % 2 == 0 ? x.Amount : x.Amount * 1.10m).Query.Select(n => $"{n}"),
+            (o, _) => [$"{o.Where(x => x.Amount > 80).Sum(x => x.Amount % 2 == 0 ? x.Amount : x.Amount * 1.10m)}"]),
+            ["sum of doubles, not a number included"] = (
+            (o, _) => o.Where(x => x.Amount > 90).LiveSum(x => x.Amount == 95 ? double.NaN : x.Amount * 0.1).Query.Select(n => $"{n:0.0000}"),
+            (o, _) => [$"{o.Where(x => x.Amount > 90).Sum(x => x.Amount == 95 ? double.NaN : x.Amount * 0.1):0.0000}"]),
+            ["first"] = (
+            (o, _) => o.Where(x => x.Amount > 90).OrderBy(x => x.Tag).ThenByDescending(x => x.Amount).LiveFirst().Query.Select(x => $"{x?.Id}"),
+            (o, _) => [$"{o.Where(x => x.Amount > 90).OrderBy(x => x.Tag).ThenByDescending(x => x.Amount).FirstOrDefault()?.Id}"]),
+            ["count of a join"] = (
+            (o, c) => (from x in o join y in c on x.CustomerId equals y.Id select x).LiveCount().Query.Select(n => $"{n}"),
+            (o, c) => [$"{(from x in o join y in c on x.CustomerId equals y.Id select x).Count()}"]),
+        };
+
+    public sealed record Filter(int Min, int Page, int Size);
+
+    /// <summary>The queries that follow a value, which changes between the writes.</summary>
+    private static readonly Dictionary<string, (Func<LiveCollection<Order, int>, LiveCollection<Customer, int>, LiveParameter<Filter>, LiveQuery<string>> Live,
+        Func<List<Order>, List<Customer>, Filter, IEnumerable<string>> Linq)> _queriesWithParameter = new()
+        {
+            ["where parameter"] = (
+            (o, _, p) => o.Where(p, (x, f) => x.Amount > f.Min).Select(x => $"{x.Id}:{x.Amount}"),
+            (o, _, f) => o.Where(x => x.Amount > f.Min).Select(x => $"{x.Id}:{x.Amount}")),
+            ["search, order and page"] = (
+            (o, _, p) => o.Where(p, (x, f) => x.Amount > f.Min).OrderBy(x => x.Tag).Skip(p, f => f.Page * f.Size).Take(p, f => f.Size).Select(x => $"{x.Id}:{x.Tag}"),
+            (o, _, f) => o.Where(x => x.Amount > f.Min).OrderBy(x => x.Tag).Skip(f.Page * f.Size).Take(f.Size).Select(x => $"{x.Id}:{x.Tag}")),
+            ["take parameter then where parameter"] = (
+            (o, _, p) => o.OrderByDescending(x => x.Amount).Take(p, f => f.Size - 2).Where(p, (x, f) => x.Amount > f.Min).Select(x => $"{x.Id}"),
+            (o, _, f) => o.OrderByDescending(x => x.Amount).Take(f.Size - 2).Where(x => x.Amount > f.Min).Select(x => $"{x.Id}")),
+            ["skip parameter then take"] = (
+            (o, _, p) => o.Skip(p, f => f.Page).Take(4).Select(x => $"{x.Id}"),
+            (o, _, f) => o.Skip(f.Page).Take(4).Select(x => $"{x.Id}")),
+            ["join of two queries with the same parameter"] = (
+            (o, c, p) => from x in o.Where(p, (x, f) => x.Amount > f.Min) join y in c.Where(p, (y, f) => y.Id > f.Page) on x.CustomerId equals y.Id select $"{x.Id}:{y.Id}:{y.City}",
+            (o, c, f) => from x in o.Where(x => x.Amount > f.Min) join y in c.Where(y => y.Id > f.Page) on x.CustomerId equals y.Id select $"{x.Id}:{y.Id}:{y.City}"),
+            ["group after a parameter"] = (
+            (o, _, p) => from x in o.Where(p, (x, f) => x.Amount > f.Min) group x by x.Tag into g orderby g.Key select $"{g.Key}:{g.Sum(x => x.Amount)}",
+            (o, _, f) => from x in o.Where(x => x.Amount > f.Min) group x by x.Tag into g orderby g.Key select $"{g.Key}:{g.Sum(x => x.Amount)}"),
+            ["count after a parameter"] = (
+            (o, _, p) => o.Where(p, (x, f) => x.Amount > f.Min * 2).LiveCount().Query.Select(n => $"{n}"),
+            (o, _, f) => [$"{o.Count(x => x.Amount > f.Min * 2)}"]),
         };
 
     /// <summary>More of them on demand: KLYROO_FUZZ_SEEDS=200.</summary>
@@ -73,7 +141,7 @@ public class QueryFuzzTests
     public static TheoryData<string, int> Cases()
     {
         var cases = new TheoryData<string, int>();
-        foreach (var name in _queries.Keys)
+        foreach (var name in _queries.Keys.Concat(_queriesWithParameter.Keys))
         {
             for (var seed = 0; seed < Seeds; seed++)
                 cases.Add(name, seed);
@@ -91,7 +159,9 @@ public class QueryFuzzTests
         var customers = db.AddCollection(new CollectionOptions<Customer, int>("customers", c => c.Id));
         List<Order> orderModel = [];
         List<Customer> customerModel = [];
-        var (live, linq) = _queries[name];
+        var parameter = db.CreateParameter(new Filter(50, 0, 5));
+        var (live, linq) = _queries.TryGetValue(name, out var plain) ? plain
+            : (Live: (o, c) => _queriesWithParameter[name].Live(o, c, parameter), Linq: (o, c) => _queriesWithParameter[name].Linq(o, c, parameter.Value));
         // Half of the runs start from rows that are already there, so the first evaluation is covered too.
         if (seed % 2 == 0)
         {
@@ -144,6 +214,9 @@ public class QueryFuzzTests
                         Check();
                     }
                     (orderModel, customerModel) = (ordersBefore, customersBefore);
+                    break;
+                case 2 when !_queries.ContainsKey(name):
+                    parameter.Value = new(random.Next(100), random.Next(3), random.Next(8));
                     break;
                 default:
                     Write(null);

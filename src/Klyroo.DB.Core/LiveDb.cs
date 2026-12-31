@@ -13,7 +13,7 @@ public class LiveDb : IAsyncDisposable, IDisposable
     // One lock for the collections, the transactions and the views: a change that spans several of them is one step for every reader.
     private readonly Lock _gate = new();
     private readonly Dictionary<string, IEngineCollection> _collections = [];
-    private readonly HashSet<IEngineCollection> _dirty = [];
+    private readonly HashSet<IEngineInput> _dirty = [];
     private readonly List<IEngineView> _views = [];
     private readonly List<LiveTransaction> _transactions = [];
     private readonly Queue<Action> _posted = [];
@@ -44,7 +44,9 @@ public class LiveDb : IAsyncDisposable, IDisposable
     /// <summary>Raised when a transaction fails, after its changes were rolled back. Show it to the user: the change they made has just disappeared.</summary>
     public event EventHandler<LiveTransaction>? TransactionFailed;
 
-    /// <summary>Raised when <see cref="PendingTransactions"/> changes, and when one of them will be sent again.</summary>
+    /// <summary>
+    /// Raised when <see cref="PendingTransactions"/> changes, when one of them will be sent again, and when a conflict starts to wait for the user or ends.
+    /// </summary>
     public event EventHandler? PendingTransactionsChanged;
 
     /// <summary>Raised for an error that no caller can receive: the storage, the lambda of a query, an event handler. Log it.</summary>
@@ -114,6 +116,12 @@ public class LiveDb : IAsyncDisposable, IDisposable
         LiveCollection<T, TKey> Typed(IEngineCollection collection) => collection as LiveCollection<T, TKey>
             ?? throw new InvalidOperationException($"The collection \"{name}\" does not hold {typeof(T).Name} rows with a {typeof(TKey).Name} key.");
     }
+
+    /// <summary>Creates a value that queries follow: a search, a page. See <see cref="LiveParameter{T}"/>.</summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="value">The first value.</param>
+    /// <returns>The parameter. It holds no resource, so there is nothing to dispose.</returns>
+    public LiveParameter<T> CreateParameter<T>(T value) => new(this, value);
 
     /// <summary>
     /// Starts a transaction. Pass it to <c>Insert</c>, <c>Update</c> and <c>Delete</c>: the changes are visible at once, and nothing is sent before
@@ -192,6 +200,8 @@ public class LiveDb : IAsyncDisposable, IDisposable
         // Another thread may be raising the events: what is posted includes rows to store and writes to send.
         await drained.Task.ConfigureAwait(false);
         await _stopping.CancelAsync().ConfigureAwait(false);
+        foreach (var transaction in transactions.Where(t => t.State == TransactionState.Conflicted))
+            transaction.Block();
         await Task.WhenAll(transactions.Select(t => t.Processing)).ConfigureAwait(false);
         if (Options.Storage is not { } storage)
             return;
@@ -248,7 +258,7 @@ public class LiveDb : IAsyncDisposable, IDisposable
         return true;
     }
 
-    internal void MarkDirty(IEngineCollection collection) => _dirty.Add(collection);
+    internal void MarkDirty(IEngineInput input) => _dirty.Add(input);
 
     /// <summary>Locked. Runs a lambda of the app, which must not write.</summary>
     internal TResult RunLambda<TArg, TResult>(Func<TArg, TResult> lambda, TArg argument)
@@ -304,8 +314,8 @@ public class LiveDb : IAsyncDisposable, IDisposable
         if (_dirty.Count == 0)
             return;
         var tick = new Tick();
-        foreach (var collection in _dirty)
-            collection.Flush(tick);
+        foreach (var input in _dirty)
+            input.Flush(tick);
         _dirty.Clear();
         foreach (var view in _views)
         {
@@ -347,7 +357,7 @@ public class LiveDb : IAsyncDisposable, IDisposable
 
     internal LiveView<T> CreateView<T>(LiveQuery<T> query)
     {
-        var acquired = new List<IEngineCollection>();
+        var acquired = new List<IEngineInput>();
         try
         {
             foreach (var source in query.Sources)
@@ -427,7 +437,7 @@ public class LiveDb : IAsyncDisposable, IDisposable
             && transaction.Items.TrueForAll(m => m.Owner.IsDurable);
 
         // Two writes of the same row reach the server in order. Durable ones all do, because one can need the row that another inserted.
-        transaction.Predecessors.AddRange(transaction.Collections.SelectMany(c => c.Predecessors(transaction)).Where(t => t.State == TransactionState.Pending).Distinct());
+        FollowRows(transaction, t => t.State is TransactionState.Pending or TransactionState.Conflicted);
         if (transaction.IsDurable)
         {
             if (_lastDurable is not null)
@@ -438,18 +448,25 @@ public class LiveDb : IAsyncDisposable, IDisposable
         Enlist(transaction);
     }
 
+    /// <summary>Locked. Makes a transaction wait for those that wrote its rows before it.</summary>
+    private static void FollowRows(LiveTransaction transaction, Func<LiveTransaction, bool> isBefore) =>
+        transaction.RowPredecessors.AddRange(transaction.Collections.SelectMany(c => c.Predecessors(transaction)).Where(isBefore).Distinct());
+
     private void Enlist(LiveTransaction transaction)
     {
         _transactions.Add(transaction);
-        Post(() => transaction.Processing = ProcessAsync(transaction));
-        Post(RaisePendingChanged);
+        if (transaction.State == TransactionState.Pending)
+            Post(() => transaction.Processing = ProcessAsync(transaction));
+        NotifyPending();
     }
 
     /// <summary>Locked.</summary>
     private void Complete(LiveTransaction transaction)
     {
+        var rebased = new HashSet<LiveTransaction>();
         foreach (var collection in transaction.Collections)
-            collection.Settle(transaction);
+            collection.Settle(transaction, rebased);
+        StoreAgain(rebased);
         transaction.State = TransactionState.Completed;
         Forget(transaction);
         PostLast(transaction.Finish);
@@ -458,7 +475,7 @@ public class LiveDb : IAsyncDisposable, IDisposable
     private void Forget(LiveTransaction transaction)
     {
         if (_transactions.Remove(transaction))
-            Post(RaisePendingChanged);
+            NotifyPending();
     }
 
     private async Task ProcessAsync(LiveTransaction transaction)
@@ -475,9 +492,11 @@ public class LiveDb : IAsyncDisposable, IDisposable
             {
                 transaction.MarkStored();
             }
-            foreach (var predecessor in Locked(() => transaction.Predecessors.ToArray()))
-                await predecessor.Sent.ConfigureAwait(false);
-
+            if (!await WaitForPredecessorsAsync(transaction).ConfigureAwait(false))
+            {
+                transaction.Block();
+                return;
+            }
             if (!await SendAsync(transaction).ConfigureAwait(false))
                 return;
         }
@@ -504,7 +523,7 @@ public class LiveDb : IAsyncDisposable, IDisposable
         }
         transaction.MarkSent();
         if (transaction.IsDurable)
-            Observe(ForgetStoredAsync(transaction));
+            Observe(ForgetStoredAsync(transaction.Id));
 
         await Task.WhenAll(Locked(() => transaction.Collections.ToArray()).Select(c => c.RefreshAfterWriteAsync(transaction, _stopping.Token))).ConfigureAwait(false);
         if (!TryCommit(() => Complete(transaction)))
@@ -514,17 +533,43 @@ public class LiveDb : IAsyncDisposable, IDisposable
         }
     }
 
-    /// <summary>Calls the handlers until they succeed. Returns false when the transaction was given up meanwhile.</summary>
+    /// <summary>Returns false when the database went away while a transaction that wrote the same row was in conflict.</summary>
+    private async Task<bool> WaitForPredecessorsAsync(LiveTransaction transaction)
+    {
+        var (before, sameRows) = Locked(() => (transaction.Predecessors.ToArray(), transaction.RowPredecessors.ToArray()));
+        foreach (var predecessor in before)
+            await predecessor.Passed.ConfigureAwait(false);
+        var needsVersion = Locked(() => transaction.Collections.Any(c => c.HasVersionTags));
+        foreach (var predecessor in sameRows)
+        {
+            await predecessor.Passed.ConfigureAwait(false);
+            // It waits for the user, and this one with it. The others need not.
+            if (!predecessor.Sent.IsCompleted)
+                transaction.MarkPassed();
+            await predecessor.Sent.ConfigureAwait(false);
+            if (needsVersion)
+                await predecessor.Persisted.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (predecessor.IsBlocked)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>Calls the handlers until they succeed. Returns false when the transaction was given up meanwhile, or waits for the user.</summary>
     private async Task<bool> SendAsync(LiveTransaction transaction)
     {
+        var conflicts = 0;
         while (true)
         {
             var resume = Volatile.Read(ref _resume);
+            IEngineCollection[] asked = [];
             var go = Locked(() =>
             {
                 if (transaction.State != TransactionState.Pending || (_disposed && transaction.IsDurable))
                     return false;
                 transaction.Attempts++;
+                foreach (var collection in transaction.Collections)
+                    collection.MarkSending(transaction);
                 return transaction.IsSending = true;
             });
             if (!go)
@@ -547,13 +592,29 @@ public class LiveDb : IAsyncDisposable, IDisposable
                 }
                 return true;
             }
+            catch (Exception error) when (!transaction.Token.IsCancellationRequested && LiveConflictException.Matches(error)
+                && (asked = Locked(() => CollectionsToAsk(transaction))).Length > 0)
+            {
+                transaction.Error = error;
+                switch (await ResolveAsync(transaction, asked, error).ConfigureAwait(false))
+                {
+                    case AfterConflict.Stop:
+                        return false;
+                    // A server that refuses the same thing again and again is not asked in a loop.
+                    case AfterConflict.SendAgain when ++conflicts == 1:
+                        continue;
+                    // The database went away: only the storage can keep the write for later.
+                    case AfterConflict.Wait when _stopping.IsCancellationRequested && !transaction.IsDurable:
+                        throw;
+                }
+            }
             catch (Exception error) when (transaction.IsDurable && !transaction.Token.IsCancellationRequested && Options.ShouldRetry(error, transaction.Attempts))
             {
                 TryCommit(() =>
                 {
                     transaction.IsSending = false;
                     transaction.Error = error;
-                    Post(RaisePendingChanged);
+                    NotifyPending();
                 });
             }
             using var waiting = CancellationTokenSource.CreateLinkedTokenSource(transaction.Token, _stopping.Token);
@@ -566,6 +627,92 @@ public class LiveDb : IAsyncDisposable, IDisposable
                 // Rolled back or disposed: the next turn sees it.
             }
         }
+    }
+
+    /// <summary>Locked. The collections of the handler that failed, if they have an answer to a conflict.</summary>
+    private static IEngineCollection[] CollectionsToAsk(LiveTransaction transaction) =>
+        [.. (transaction.Persist is null && transaction.Sending is { } sending ? [sending.Collection] : transaction.Collections).Where(c => c.ResolvesConflicts)];
+
+    private enum AfterConflict
+    {
+        /// <summary>The transaction ended, or waits for the user: this work must not send it, because another one may.</summary>
+        Stop,
+
+        SendAgain,
+
+        /// <summary>The rows of the server could not be loaded.</summary>
+        Wait,
+    }
+
+    /// <summary>Asks the app about the rows in conflict.</summary>
+    private async Task<AfterConflict> ResolveAsync(LiveTransaction transaction, IEngineCollection[] collections, Exception error)
+    {
+        using var ending = CancellationTokenSource.CreateLinkedTokenSource(transaction.Token, _stopping.Token);
+        var kind = transaction.Persist is null ? transaction.Sending?.Kind : null;
+        var resolutions = new List<ApplyResolution>();
+        try
+        {
+            foreach (var collection in collections)
+                resolutions.Add(await collection.AskAsync(transaction, kind, error, ending.Token).ConfigureAwait(false));
+        }
+        catch (Exception)
+        {
+            // No row to compare with for now, or the end of the transaction. The next turn sends it again, or stops.
+            TryCommit(NotifyPending);
+            return AfterConflict.Wait;
+        }
+        var next = AfterConflict.Stop;
+        var committed = TryCommit(() =>
+        {
+            if (transaction.State != TransactionState.Pending)
+                return;
+            ApplyResolutions(transaction, resolutions, error);
+            // Read in the lock: a handler of an event can resolve the conflict as soon as it is released.
+            if (transaction.State == TransactionState.Pending)
+                next = AfterConflict.SendAgain;
+        });
+        return committed ? next : AfterConflict.Wait;
+    }
+
+    /// <summary>Locked. Applies the decisions about the conflicts of a transaction, which then waits for the user, ends or is sent again.</summary>
+    internal void ApplyResolutions(LiveTransaction transaction, IEnumerable<ApplyResolution> resolutions, Exception? error)
+    {
+        var (dependents, rebased) = (new HashSet<LiveTransaction>(), new HashSet<LiveTransaction>());
+        var gaveUp = false;
+        foreach (var apply in resolutions)
+            gaveUp |= apply(dependents, rebased);
+
+        if (transaction.Items.Exists(m => m.IsConflicted))
+        {
+            (transaction.State, transaction.IsSending) = (TransactionState.Conflicted, false);
+            transaction.MarkPassed();
+            rebased.Add(transaction);
+        }
+        else if (transaction.Items.Count == 0)
+        {
+            // Nothing is left to send: the app gave it up, or the server already has it.
+            if (gaveUp)
+            {
+                End(transaction, TransactionState.RolledBack, null, rebased);
+            }
+            else
+            {
+                Complete(transaction);
+                if (transaction.IsDurable)
+                    Post(() => Observe(ForgetStoredAsync(transaction.Id)));
+            }
+        }
+        else
+        {
+            if (transaction.State == TransactionState.Conflicted)
+                Post(() => transaction.Processing = ProcessAsync(transaction));
+            transaction.State = TransactionState.Pending;
+            rebased.Add(transaction);
+        }
+        foreach (var dependent in dependents)
+            End(dependent, TransactionState.Failed, new DependentTransactionException(error), rebased);
+        StoreAgain(rebased);
+        NotifyPending();
     }
 
     internal bool RollbackTransaction(LiveTransaction transaction)
@@ -584,29 +731,9 @@ public class LiveDb : IAsyncDisposable, IDisposable
         var done = false;
         var committed = TryCommit(() =>
         {
-            var queue = new Queue<(LiveTransaction Transaction, TransactionState State, Exception? Error)>([(transaction, state, error)]);
             var rebased = new HashSet<LiveTransaction>();
-            while (queue.TryDequeue(out var next))
-            {
-                var ended = next.Transaction;
-                if (ended.State is not (TransactionState.Open or TransactionState.Pending) || ended.SentAt > 0)
-                    continue;
-                done = true;
-                (ended.State, ended.Error) = (next.State, next.Error);
-                var dependents = new HashSet<LiveTransaction>();
-                foreach (var collection in ended.Collections)
-                    collection.Discard(ended, dependents, rebased);
-                foreach (var dependent in dependents)
-                    queue.Enqueue((dependent, TransactionState.Failed, new DependentTransactionException(next.Error)));
-                Forget(ended);
-                PostLast(ended.Finish);
-                if (ended.IsDurable)
-                    Post(() => Observe(ForgetStoredAsync(ended)));
-                if (ended.State == TransactionState.Failed)
-                    PostLast(() => TransactionFailed?.Invoke(this, ended));
-            }
-            foreach (var changed in rebased.Where(t => t is { IsDurable: true, State: TransactionState.Pending }))
-                Post(() => Observe(StoreAsync(changed)));
+            done = End(transaction, state, error, rebased);
+            StoreAgain(rebased);
         });
         if (!committed)
         {
@@ -614,9 +741,43 @@ public class LiveDb : IAsyncDisposable, IDisposable
             (transaction.State, transaction.Error) = (state, error);
             transaction.Finish();
             if (transaction.IsDurable)
-                Observe(ForgetStoredAsync(transaction));
+                Observe(ForgetStoredAsync(transaction.Id));
         }
         return done || !committed;
+    }
+
+    /// <summary>Locked.</summary>
+    private bool End(LiveTransaction transaction, TransactionState state, Exception? error, HashSet<LiveTransaction> rebased)
+    {
+        var done = false;
+        var queue = new Queue<(LiveTransaction Transaction, TransactionState State, Exception? Error)>([(transaction, state, error)]);
+        while (queue.TryDequeue(out var next))
+        {
+            var ended = next.Transaction;
+            if (ended.State is not (TransactionState.Open or TransactionState.Pending or TransactionState.Conflicted) || ended.SentAt > 0)
+                continue;
+            done = true;
+            (ended.State, ended.Error) = (next.State, next.Error);
+            var dependents = new HashSet<LiveTransaction>();
+            foreach (var collection in ended.Collections)
+                collection.Discard(ended, dependents, rebased);
+            foreach (var dependent in dependents)
+                queue.Enqueue((dependent, TransactionState.Failed, new DependentTransactionException(next.Error)));
+            Forget(ended);
+            PostLast(ended.Finish);
+            if (ended.IsDurable)
+                Post(() => Observe(ForgetStoredAsync(ended.Id)));
+            if (ended.State == TransactionState.Failed)
+                PostLast(() => TransactionFailed?.Invoke(this, ended));
+        }
+        return done;
+    }
+
+    /// <summary>Locked. Writes in the storage the transactions whose rows were computed again.</summary>
+    internal void StoreAgain(IEnumerable<LiveTransaction> rebased)
+    {
+        foreach (var changed in rebased.Where(t => t is { IsDurable: true, State: TransactionState.Pending or TransactionState.Conflicted }))
+            Post(() => Observe(StoreAsync(changed)));
     }
 
     /// <summary>After a failure nobody knows what the server kept.</summary>
@@ -625,6 +786,9 @@ public class LiveDb : IAsyncDisposable, IDisposable
         foreach (var collection in Locked(() => transaction.Collections.ToArray()))
             Observe(collection.RefreshAfterWriteAsync(transaction, _stopping.Token));
     }
+
+    /// <summary>Locked. Says that something changed in the transactions that wait.</summary>
+    internal void NotifyPending() => Post(RaisePendingChanged);
 
     private void RaisePendingChanged() => PendingTransactionsChanged?.Invoke(this, EventArgs.Empty);
 
@@ -655,6 +819,9 @@ public class LiveDb : IAsyncDisposable, IDisposable
         {
             await UseStorageAsync(async storage =>
             {
+                // Sent or given up since: it is about to be removed, or already was, and must not come back.
+                if (Locked(() => transaction.SentAt > 0 || transaction.State is not (TransactionState.Pending or TransactionState.Conflicted)))
+                    return false;
                 await storage.SaveTransactionAsync(new(transaction.Id, transaction.CreatedAt, mutations), CancellationToken.None).ConfigureAwait(false);
                 return true;
             }).ConfigureAwait(false);
@@ -667,9 +834,9 @@ public class LiveDb : IAsyncDisposable, IDisposable
         transaction.MarkStored();
     }
 
-    private Task<bool> ForgetStoredAsync(LiveTransaction transaction) => UseStorageAsync(async storage =>
+    private Task<bool> ForgetStoredAsync(Guid id) => UseStorageAsync(async storage =>
     {
-        await storage.RemoveTransactionAsync(transaction.Id, CancellationToken.None).ConfigureAwait(false);
+        await storage.RemoveTransactionAsync(id, CancellationToken.None).ConfigureAwait(false);
         return true;
     });
 
@@ -713,30 +880,46 @@ public class LiveDb : IAsyncDisposable, IDisposable
                 continue;
             _unclaimed.Remove(stored);
             var transaction = new LiveTransaction(this, stored.Id, stored.CreatedAt) { IsRestored = true, IsDurable = true, State = TransactionState.Pending };
+            IEngineCollection? reading = null;
             try
             {
                 foreach (var mutation in stored.Mutations)
-                    _collections[mutation.Collection].Restore(transaction, mutation);
+                    (reading = _collections[mutation.Collection]).Restore(transaction, mutation);
             }
             catch (Exception error)
             {
-                // It stays in the storage: a version of the app that can read it may come back.
+                // It stays in the storage, unless the app says otherwise: a version of the app that can read it may come back.
                 foreach (var collection in transaction.Collections.ToArray())
                     collection.Discard(transaction, [], []);
-                Post(() => ReportError(new InvalidDataException($"The stored transaction {stored.Id} cannot be read.", error)));
+                var discarded = reading is { DiscardsUnreadableWrites: true };
+                Post(() => ReportError(new InvalidDataException(
+                    $"The stored transaction {stored.Id} cannot be read{(discarded ? " and was deleted" : "")}: {error.Message}", error)));
+                if (discarded)
+                    Post(() => Observe(ForgetStoredAsync(stored.Id)));
                 continue;
             }
             transaction.MarkStored();
+            if (transaction.Items.Exists(m => m.IsConflicted))
+            {
+                (transaction.State, transaction.Error) = (TransactionState.Conflicted, new LiveConflictException());
+                transaction.MarkPassed();
+            }
+            FollowRows(transaction, t => t.IsRestored);
             if (last is not null)
                 transaction.Predecessors.Add(last);
             last = transaction;
             Enlist(transaction);
+            if (stored.IsOutdated)
+                StoreAgain([transaction]);
         }
         if (last is null)
             return;
         // The writes of this run come after those of the last one.
         foreach (var transaction in _transactions.Where(t => t is { IsDurable: true, IsRestored: false, IsSending: false, SentAt: 0 }))
+        {
+            FollowRows(transaction, t => t.IsRestored);
             transaction.Predecessors.Add(last);
+        }
         _lastDurable ??= last;
     }
 }

@@ -4,8 +4,8 @@ using Microsoft.JSInterop;
 namespace Klyroo.DB;
 
 /// <summary>
-/// Calls <see cref="LiveDb.Resume"/> when the browser is online again and when the user comes back to the page, so that waiting writes leave at once and the rows
-/// are fresh. Put it once in the layout, in an interactive render mode. It shows nothing.
+/// Calls <see cref="LiveDb.Resume"/> when the browser is online again, when the user comes back to the page and when a tab that had waiting writes is gone, so that
+/// these writes leave at once and the rows are fresh. Put it once in the layout, in an interactive render mode. It shows nothing.
 /// </summary>
 public sealed class KlyDbConnection : ComponentBase, IAsyncDisposable
 {

@@ -71,7 +71,7 @@ Solid arrows are project references, dotted arrows are the one NuGet dependency 
 | `src/Klyroo.DB.Core/Collections` | `LiveCollection<T, TKey>` (server rows, waiting writes, how they settle) and the options and sources. |
 | `src/Klyroo.DB.Core/Queries` | `LiveQuery<T>` (the LINQ methods), `Nodes.cs` (the incremental operators), `LiveView<T>` and `LiveObservableList<T>`. |
 | `src/Klyroo.DB.Core/Transactions` | `LiveTransaction`, `LiveMutation` and the debouncer. |
-| `src/Klyroo.DB.Core/Storage` | `ILiveStorage` and the in-memory one, for tests. |
+| `src/Klyroo.DB.Core/Storage` | `ILiveStorage`, the one that encodes for another, and the in-memory one, for tests. |
 | `src/Klyroo.DB` | The Blazor components, `AddKlyrooDB`, and `BrowserLiveStorage` with its JavaScript module in `wwwroot`. |
 | `src/Klyroo.DB.Sqlite` | `SqliteLiveStorage`. |
 | `tests/Klyroo.DB.Tests` | `QueryFuzzTests` compares each operator with LINQ to Objects, `ChaosTests` runs random writes against a server that fails, and the other files hold one subject each. |

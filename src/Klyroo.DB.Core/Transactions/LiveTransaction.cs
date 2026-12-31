@@ -15,8 +15,14 @@ public enum TransactionState
     /// <summary>The server refused it, and its changes were rolled back. See <see cref="LiveTransaction.Error"/>.</summary>
     Failed,
 
-    /// <summary>The app rolled it back.</summary>
+    /// <summary>The app rolled it back, or gave all of it up in a conflict.</summary>
     RolledBack,
+
+    /// <summary>
+    /// The server refused it because somebody else changed a row, and the user has not decided yet: see <see cref="LiveCollection{T,TKey}.Conflicts"/>. Its changes stay
+    /// visible, and nothing is sent.
+    /// </summary>
+    Conflicted,
 }
 
 /// <summary>
@@ -29,6 +35,7 @@ public sealed class LiveTransaction : IDisposable
     private readonly TaskCompletionSource _persisted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _stored = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _sent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _passed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _cancellation = new();
 
     internal LiveTransaction(LiveDb db, Guid id, DateTimeOffset createdAt, Func<LiveTransaction, CancellationToken, Task>? persist = null) =>
@@ -43,7 +50,7 @@ public sealed class LiveTransaction : IDisposable
     /// <summary>Where the transaction stands.</summary>
     public TransactionState State { get; internal set; }
 
-    /// <summary>Why the transaction failed, or the last error of a durable one that will be sent again.</summary>
+    /// <summary>Why the transaction failed or is in conflict, or the last error of one that will be sent again.</summary>
     public Exception? Error { get; internal set; }
 
     /// <summary>How many times it was sent.</summary>
@@ -54,7 +61,7 @@ public sealed class LiveTransaction : IDisposable
 
     /// <summary>
     /// Completes when the server accepted the transaction and its rows are in the collections. It fails with the error of the handler, and is canceled by
-    /// <see cref="Rollback"/>. An app need not await it: <see cref="LiveDb.TransactionFailed"/> reports every failure.
+    /// <see cref="Rollback"/>. While the transaction is <see cref="TransactionState.Conflicted"/>, it waits for the user. An app need not await it: <see cref="LiveDb.TransactionFailed"/> reports every failure.
     /// </summary>
     public Task Persisted => _persisted.Task;
 
@@ -68,8 +75,8 @@ public sealed class LiveTransaction : IDisposable
 
     internal Func<LiveTransaction, CancellationToken, Task>? Persist { get; }
 
-    /// <summary>The handlers that succeeded, by collection and kind, with what they confirmed.</summary>
-    internal Dictionary<(IEngineCollection, MutationKind), object> Done { get; } = [];
+    /// <summary>The handler that was called last. Null with <see cref="Persist"/>.</summary>
+    internal (IEngineCollection Collection, MutationKind Kind)? Sending { get; set; }
 
     /// <summary>The clock of the database when the server accepted the transaction, or 0.</summary>
     internal long SentAt { get; set; }
@@ -82,11 +89,20 @@ public sealed class LiveTransaction : IDisposable
     /// <summary>The work that sends it.</summary>
     internal Task Processing { get; set; } = Task.CompletedTask;
 
-    /// <summary>The transactions to wait for.</summary>
+    /// <summary>The transactions to wait for, unless they wait for the user.</summary>
     internal List<LiveTransaction> Predecessors { get; } = [];
+
+    /// <summary>The transactions that wrote the same rows before, to wait for in every case.</summary>
+    internal List<LiveTransaction> RowPredecessors { get; } = [];
 
     /// <summary>Completes, and never fails, when the server answered or when the transaction was given up.</summary>
     internal Task Sent => _sent.Task;
+
+    /// <summary>Completes with <see cref="Sent"/>, or as soon as the transaction waits for the user: those behind it that write other rows then go.</summary>
+    internal Task Passed => _passed.Task;
+
+    /// <summary>Whether the database went away while this transaction, or one it was made on, was in conflict.</summary>
+    internal bool IsBlocked { get; private set; }
 
     internal CancellationToken Token => _cancellation.Token;
 
@@ -107,6 +123,7 @@ public sealed class LiveTransaction : IDisposable
     /// Undoes the changes, before the commit or while the transaction waits for the server. A request already sent is canceled, but the server may have received
     /// it: the collections are then loaded again.
     /// </summary>
+    /// <remarks>It also ends a transaction in conflict: every change of it is given up.</remarks>
     /// <returns><see langword="false"/> when it is too late: the transaction completed or failed.</returns>
     public bool Rollback() => _db.RollbackTransaction(this);
 
@@ -119,12 +136,25 @@ public sealed class LiveTransaction : IDisposable
 
     internal void MarkStored() => _stored.TrySetResult();
 
-    internal void MarkSent() => _sent.TrySetResult();
+    internal void MarkPassed() => _passed.TrySetResult();
+
+    internal void MarkSent()
+    {
+        _sent.TrySetResult();
+        _passed.TrySetResult();
+    }
+
+    /// <summary>Like <see cref="Abandon"/>, for one in conflict: a later write of the same row contains the change in conflict, and must not be sent either.</summary>
+    internal void Block()
+    {
+        IsBlocked = true;
+        Abandon();
+    }
 
     /// <summary>The database goes away before the transaction was sent. A durable one is sent by the next run of the app.</summary>
     internal void Abandon()
     {
-        _sent.TrySetResult();
+        MarkSent();
         _stored.TrySetResult();
         _persisted.TrySetCanceled();
     }
@@ -132,7 +162,7 @@ public sealed class LiveTransaction : IDisposable
     /// <summary>Completes the tasks. Runs outside the lock.</summary>
     internal void Finish()
     {
-        _sent.TrySetResult();
+        MarkSent();
         _stored.TrySetResult();
         switch (State)
         {

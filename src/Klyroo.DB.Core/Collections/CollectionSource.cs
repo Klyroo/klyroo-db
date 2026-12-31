@@ -65,6 +65,15 @@ public sealed class CollectionSync<T, TKey> where TKey : notnull
     /// <param name="batch">The changes. With <see cref="SyncBatch{T,TKey}.IsSnapshot"/>, prefer <see cref="Replace"/>, which knows when the snapshot was taken.</param>
     public void Apply(SyncBatch<T, TKey> batch) => _collection.Apply(this, batch);
 
+    /// <summary>How far the rows of the collection go. Without a value, they must all be loaded.</summary>
+    internal CursorPoint Cursor => _collection.Cursor;
+
+    /// <summary>
+    /// Applies the answer to a request made at <paramref name="point"/> for what follows a cursor. Returns false when the rows were written here since: the cursor then stays
+    /// where it is.
+    /// </summary>
+    internal bool ApplySince(CursorPoint cursor, SyncBatch<T, TKey> batch, SyncPoint point) => _collection.ApplySince(this, cursor, batch, point);
+
     /// <summary>Says that the first load is done. <see cref="Replace"/> and <see cref="Apply"/> do it too.</summary>
     public void MarkReady() => _collection.MarkReady(this);
 
@@ -86,4 +95,10 @@ public sealed record SyncBatch<T, TKey> where TKey : notnull
 
     /// <summary>Whether <see cref="Upserts"/> holds every row, so that the others are deleted. The first message of a connection should be a snapshot.</summary>
     public bool IsSnapshot { get; init; }
+
+    /// <summary>
+    /// How far the changes go, in the words of the server: <see cref="DeltaCollectionOptions{T,TKey}"/> gives it back with the next request. Without one, the next
+    /// request asks for every row. The other collections do not use it.
+    /// </summary>
+    public string? Cursor { get; init; }
 }

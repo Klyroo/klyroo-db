@@ -31,7 +31,7 @@ The unit tests of this repository run on plain .NET. It builds no MAUI app, so c
 
 ## Browsers
 
-`BrowserLiveStorage` uses IndexedDB, and the Web Locks API to share the outbox between tabs: a waiting write belongs to the tab that made it, and the next tab to open or to become visible takes the writes of a tab that is gone. Every browser that Blazor supports has both. Web Locks need HTTPS or `localhost`; on plain HTTP, two tabs open at once could send the same write twice.
+`BrowserLiveStorage` uses IndexedDB, and the Web Locks API to share the outbox between tabs: a waiting write belongs to the tab that made it, and the next tab to open or to become visible takes the writes of a tab that is gone. With `KlyDbConnection`, a tab that is already open takes them at once. Every browser that Blazor supports has both. Web Locks need HTTPS or `localhost`; on plain HTTP, two tabs open at once could send the same write twice.
 
 A browser can delete the data of a site that is not used for a long time. Ask for `navigator.storage.persist()` if waiting writes matter to you.
 
@@ -43,6 +43,7 @@ Only a transaction that is kept in a storage is sent again. `LiveDbOptions.IsTra
 | :--- | :--- |
 | `HttpRequestException` without a status (no network, connection cut), a timeout, an `IOException` | For ever |
 | Status 408, 429, 500, 502, 503, 504 | Up to 10 attempts |
+| Status 409 and 412, or `m.Conflict()`, in a collection with `OnConflict` | As it [decides](guides.md#resolve-a-conflict) |
 | Any other status (400, 401, 403, 404, 409, 422...) and any other exception | No: the write is refused |
 
 The delay goes from one second to `MaxRetryDelay` (five minutes), and `Resume` ends it. A 401 is a refusal by default: refresh the token in a `DelegatingHandler`, before the handler sees it.

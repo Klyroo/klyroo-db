@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Klyroo.DB;
 using Klyroo.DB.Sqlite;
@@ -48,6 +51,68 @@ try
         await db.Todos.PreloadAsync();
         await Task.WhenAll(db.PendingTransactions.Select(t => t.Persisted));
         Check("sent after a restart", [1], [server.Values.Count(t => t.Done)]);
+
+        // A search, and the values of its result.
+        var search = db.CreateParameter("Rest");
+        var found = db.Todos.Where(search, (t, text) => t.Title.Contains(text, StringComparison.Ordinal));
+        using var view = found.Select(t => t.Title).Observe();
+        using var count = found.LiveCount().Observe();
+        using var users = found.LiveSum(t => (decimal)t.UserId).Observe();
+        search.Value = "B";
+        Check("parameter", ["Buy milk", "Call Bo"], view.Rows.Order(StringComparer.Ordinal).ToArray());
+        Check("live values", [2m, 2m], [count.Value, users.Value]);
+
+        // Two queries one after the other, and the elements of a row: here, the words of a title.
+        var words = from t in db.Todos.OrderBy(t => t.Title) from word in t.Title.Split(' ') select word;
+        using var both = db.Todos.OrderByDescending(t => t.Title).Select(t => t.Title).Concat(words).Union(words).Observe();
+        Check("concat and select many", ["Rest", "Call Bo", "Buy milk", "Buy", "milk", "Call", "Bo"], both.Rows);
+    }
+
+    // An encrypted storage over the same file, a new version of the rows, changes since a cursor, and a write in conflict that waits for the user.
+    online = false;
+    var asked = new List<string?>();
+    var key = RandomNumberGenerator.GetBytes(32);
+    DeltaCollectionOptions<Todo, Guid> options = new()
+    {
+        Name = "todos",
+        Key = t => t.Id,
+        PersistWith = AppJson.Default.Todo,
+        Retries = 0,
+        SchemaVersion = 1,
+        MigrateRow = (_, json) => json.Deserialize(AppJson.Default.Todo)! with { Title = "migrated" },
+        FetchChanges = (since, _) =>
+        {
+            if (!online)
+                throw new HttpRequestException("No network.");
+            asked.Add(since);
+            return Task.FromResult<SyncBatch<Todo, Guid>?>(new() { Upserts = since is null ? [.. server.Values] : [], Cursor = "1" });
+        },
+        OnUpdate = (m, _) => m.Rows.First().Title == "both" ? Task.CompletedTask : throw m.Conflict(m.Rows.First() with { Title = "theirs" }),
+        OnConflict = (conflict, _) => Task.FromResult(conflict.DeferToUser()),
+    };
+    await using (var db = new LiveDb(new() { Storage = new EncodedLiveStorage(new SqliteLiveStorage(file), new AesGcmCodec(key)) }))
+    {
+        var todos = db.AddCollection(options);
+        await todos.PreloadAsync();
+        Check("migrated", [3], [todos.Where(t => t.Title == "migrated").ToList().Count]);
+        online = true;
+        await todos.RefreshAsync();
+        var first = todos.OrderBy(t => t.Id).ToList()[0];
+        var write = todos.Update(first.Id, t => t with { Title = "mine" });
+        while (write.State != TransactionState.Conflicted)
+            await Task.Delay(1);
+    }
+    await using (var db = new LiveDb(new() { Storage = new EncodedLiveStorage(new SqliteLiveStorage(file), new AesGcmCodec(key)) { AcceptsPlain = false } }))
+    {
+        db.BackgroundError += (_, error) => Check(error.Message, [true], [false]);
+        var todos = db.AddCollection(options);
+        await todos.PreloadAsync();
+        await todos.RefreshAsync();
+        Check("changes since the cursor of the last run", [null, "1"], [asked[0], asked[^1]]);
+        var conflict = todos.Conflicts.Single();
+        Check("conflict after a restart", ["mine", "theirs"], [conflict.Local!.Title, conflict.Server!.Title]);
+        await conflict.Resolve(conflict.Merge(conflict.Server with { Title = "both" })).Persisted;
+        Check("resolved", [0], [todos.Conflicts.Count]);
     }
 
     // One change in a sorted view of 100,000 rows.
@@ -121,4 +186,32 @@ internal sealed class AppDb : LiveDb
     public LiveCollection<User, int> Users { get; }
 
     public LiveCollection<Todo, Guid> Todos { get; }
+}
+
+/// <summary>The codec of the guide "Encrypt what is stored".</summary>
+internal sealed class AesGcmCodec(byte[] key) : ILiveStorageCodec
+{
+    private const int Nonce = 12;
+    private const int Tag = 16;
+
+    public ValueTask<byte[]> EncodeAsync(ReadOnlyMemory<byte> payload, string context, CancellationToken cancellationToken)
+    {
+        var stored = new byte[Nonce + Tag + payload.Length];
+        var nonce = stored.AsSpan(0, Nonce);
+        RandomNumberGenerator.Fill(nonce);
+        using var aes = new AesGcm(key, Tag);
+        aes.Encrypt(nonce, payload.Span, stored.AsSpan(Nonce + Tag), stored.AsSpan(Nonce, Tag), Encoding.UTF8.GetBytes(context));
+        return new(stored);
+    }
+
+    public ValueTask<byte[]> DecodeAsync(ReadOnlyMemory<byte> payload, string context, CancellationToken cancellationToken)
+    {
+        if (payload.Length < Nonce + Tag)
+            throw new CryptographicException("The payload is too short.");
+        var stored = payload.Span;
+        var json = new byte[stored.Length - Nonce - Tag];
+        using var aes = new AesGcm(key, Tag);
+        aes.Decrypt(stored[..Nonce], stored[(Nonce + Tag)..], stored.Slice(Nonce, Tag), json, Encoding.UTF8.GetBytes(context));
+        return new(json);
+    }
 }

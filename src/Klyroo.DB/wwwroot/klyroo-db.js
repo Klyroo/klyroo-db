@@ -10,7 +10,13 @@ const committed = (transaction) => new Promise((resolve, reject) => {
   transaction.onabort = transaction.onerror = () => reject(transaction.error);
 });
 
+// The window hears it when a tab that had waiting writes is gone: the next look at the storage takes them.
+const LEFT = "klyroo-db:left";
+let missed = false;
+
 export async function open(name) {
+  // A new property of a record needs no other version of the database: a record without it is at version 0. Keep it so while you can. Another version waits
+  // until every tab with the last release of the app is closed, and neither rows nor writes would load meanwhile.
   const request = indexedDB.open(`klyroo-db:${name}`, 1);
   request.onupgradeneeded = () => {
     // seq keeps the order of the first write; the unique indexes find a record by its own key.
@@ -39,13 +45,26 @@ export async function open(name) {
     store.put(seq === undefined ? record : { ...record, seq });
   };
 
+  // Asks for the lock of a tab that has waiting writes, which comes when the tab is gone. The browser can keep the page the user has just left, with its lock,
+  // for the Back button: it drops that page as soon as another one asks for the lock.
+  const closing = new AbortController();
+  const awaited = new Set();
+  const wait = (other) => {
+    if (awaited.has(other)) return;
+    awaited.add(other);
+    navigator.locks.request(other, { signal: closing.signal }, () => { awaited.delete(other); })
+      .then(() => { missed = window.dispatchEvent(new Event(LEFT, { cancelable: true })); }, () => awaited.delete(other));
+  };
+
   const claim = async () => {
     const alive = navigator.locks ? new Set((await navigator.locks.query()).held.map((lock) => lock.name)) : new Set();
     const transaction = db.transaction("transactions", "readwrite");
     const store = transaction.objectStore("transactions");
-    const mine = (await done(store.getAll())).filter((record) => record.owner === owner || !alive.has(record.owner));
+    const records = await done(store.getAll());
+    const mine = records.filter((record) => record.owner === owner || !alive.has(record.owner));
     for (const record of mine) store.put({ ...record, owner });
     await committed(transaction);
+    for (const record of records) if (!mine.includes(record)) wait(record.owner);
     return `[${mine.map((record) => record.json).join(",")}]`;
   };
 
@@ -53,7 +72,7 @@ export async function open(name) {
     async loadRows(collection) {
       const store = db.transaction("rows").objectStore("rows");
       const records = await done(store.index("collection").getAll(collection));
-      return JSON.stringify(records.map(({ key, json }) => ({ key, json })));
+      return JSON.stringify(records.map(({ key, json, version = 0 }) => ({ key, json, version })));
     },
 
     async saveRows(collection, upserts, deletes) {
@@ -95,6 +114,7 @@ export async function open(name) {
     },
 
     close() {
+      closing.abort();
       db.close();
       release();
     },
@@ -103,12 +123,20 @@ export async function open(name) {
 
 export function listen(component, refreshOnFocus) {
   const resume = () => component.invokeMethodAsync("OnResume");
+  // Canceled to say that it was heard: a storage can open before the layout listens.
+  const onLeft = (event) => { event.preventDefault(); resume(); };
   const onVisible = () => { if (document.visibilityState === "visible") resume(); };
   window.addEventListener("online", resume);
+  window.addEventListener(LEFT, onLeft);
   if (refreshOnFocus) document.addEventListener("visibilitychange", onVisible);
+  if (missed) {
+    missed = false;
+    resume();
+  }
   return {
     dispose() {
       window.removeEventListener("online", resume);
+      window.removeEventListener(LEFT, onLeft);
       document.removeEventListener("visibilitychange", onVisible);
     },
   };

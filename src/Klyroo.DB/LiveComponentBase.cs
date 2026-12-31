@@ -20,8 +20,15 @@ public abstract class LiveComponentBase : ComponentBase, IDisposable
     /// <returns>The view. The component disposes it.</returns>
     protected LiveView<T> Observe<T>(LiveQuery<T> query) => _scope.Observe(query);
 
+    /// <summary>Observes a count, a sum or another value for the life of the component.</summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="scalar">The description of the value: <c>todos.Where(t =&gt; !t.Done).LiveCount()</c>.</param>
+    /// <returns>The value. The component disposes it.</returns>
+    protected LiveValue<T> Observe<T>(LiveScalar<T> scalar) => _scope.Observe(scalar);
+
     /// <summary>
-    /// Observes another query in place of a view. Call it in <c>OnParametersSet</c> or in an event handler, when a value that the query uses has changed.
+    /// Observes another query in place of a view, when the query itself changes: another order, another join. For a value that changes, a search or a page, use a
+    /// <see cref="LiveParameter{T}"/> instead.
     /// </summary>
     /// <typeparam name="T">The type of the rows.</typeparam>
     /// <param name="view">The field of the view, <see langword="null"/> the first time.</param>

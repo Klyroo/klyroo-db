@@ -48,24 +48,55 @@ public interface ILiveStorage : IAsyncDisposable
 /// <summary>A row in a storage.</summary>
 /// <param name="Key">The text of its key.</param>
 /// <param name="Json">The row.</param>
-public sealed record StoredRow(string Key, string Json);
+public sealed record StoredRow(string Key, string Json)
+{
+    /// <summary>
+    /// The <see cref="CollectionOptions{T,TKey}.SchemaVersion"/> of the collection when the row was written. A storage gives it back as it was; a row without one is
+    /// at version 0.
+    /// </summary>
+    public int Version { get; init; }
+
+    /// <summary>Why an <see cref="EncodedLiveStorage"/> could not decode the row.</summary>
+    internal Exception? Unreadable { get; init; }
+
+    /// <summary>Whether the row must be written again, because it was stored without the codec.</summary>
+    internal bool IsOutdated { get; init; }
+}
 
 /// <summary>A transaction in a storage.</summary>
 /// <param name="Id">Its id.</param>
 /// <param name="CreatedAt">When it was created.</param>
 /// <param name="Mutations">Its changes.</param>
-public sealed record StoredTransaction(Guid Id, DateTimeOffset CreatedAt, IReadOnlyList<StoredMutation> Mutations);
+public sealed record StoredTransaction(Guid Id, DateTimeOffset CreatedAt, IReadOnlyList<StoredMutation> Mutations)
+{
+    /// <summary>See <see cref="StoredRow.IsOutdated"/>.</summary>
+    internal bool IsOutdated { get; init; }
+}
 
 /// <summary>The change of one row in a storage.</summary>
 /// <param name="Collection">The name of the collection.</param>
 /// <param name="Kind">What it does.</param>
 /// <param name="Original">The row before, as JSON.</param>
 /// <param name="Modified">The row after, as JSON.</param>
-public sealed record StoredMutation(string Collection, MutationKind Kind, string? Original, string? Modified);
+public sealed record StoredMutation(string Collection, MutationKind Kind, string? Original, string? Modified)
+{
+    /// <summary>The <see cref="CollectionOptions{T,TKey}.SchemaVersion"/> of the collection when the change was written. See <see cref="StoredRow.Version"/>.</summary>
+    public int Version { get; init; }
+
+    /// <summary>Whether the server refused the change because somebody else changed the row, and the user has not decided yet.</summary>
+    public bool IsConflicted { get; init; }
+
+    /// <summary>With <see cref="IsConflicted"/>, the row of the server, as JSON. <see langword="null"/> when the server has none.</summary>
+    public string? Server { get; init; }
+
+    /// <summary>See <see cref="StoredRow.Unreadable"/>.</summary>
+    internal Exception? Unreadable { get; init; }
+}
 
 /// <summary>The JSON of the records of a storage, without reflection.</summary>
 [JsonSourceGenerationOptions(UseStringEnumConverter = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(StoredTransaction))]
 [JsonSerializable(typeof(StoredRow[]))]
 [JsonSerializable(typeof(StoredTransaction[]))]
+[JsonSerializable(typeof(string))]
 public sealed partial class LiveStorageJsonContext : JsonSerializerContext;
