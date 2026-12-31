@@ -50,7 +50,7 @@ To build this repository you need the .NET 11 SDK. See [Contributing](CONTRIBUTI
 
 ## Installation
 
-> The packages are not published yet. Until the first release, reference the projects of this repository.
+The packages are prereleases, so every command needs `--prerelease`.
 
 ```bash
 dotnet add package Klyroo.DB --prerelease          # Blazor (brings Klyroo.DB.Core)
