@@ -72,6 +72,12 @@ public sealed record StoredMutation(string Collection, MutationKind Kind, string
 {
     /// <summary>The <see cref="CollectionOptions{T,TKey}.SchemaVersion"/> of the collection when the change was written. See <see cref="StoredRow.Version"/>.</summary>
     public int Version { get; init; }
+
+    /// <summary>Whether the server refused the change because somebody else changed the row, and the user has not decided yet.</summary>
+    public bool IsConflicted { get; init; }
+
+    /// <summary>With <see cref="IsConflicted"/>, the row of the server, as JSON. <see langword="null"/> when the server has none.</summary>
+    public string? Server { get; init; }
 }
 
 /// <summary>The JSON of the records of a storage, without reflection.</summary>

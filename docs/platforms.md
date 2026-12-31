@@ -43,6 +43,7 @@ Only a transaction that is kept in a storage is sent again. `LiveDbOptions.IsTra
 | :--- | :--- |
 | `HttpRequestException` without a status (no network, connection cut), a timeout, an `IOException` | For ever |
 | Status 408, 429, 500, 502, 503, 504 | Up to 10 attempts |
+| Status 409 and 412, or `m.Conflict()`, in a collection with `OnConflict` | As it [decides](guides.md#resolve-a-conflict) |
 | Any other status (400, 401, 403, 404, 409, 422...) and any other exception | No: the write is refused |
 
 The delay goes from one second to `MaxRetryDelay` (five minutes), and `Resume` ends it. A 401 is a refusal by default: refresh the token in a `DelegatingHandler`, before the handler sees it.

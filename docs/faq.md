@@ -45,7 +45,7 @@ An update of the package changed the file, then an older one opened it. An updat
 ## Limitations
 
 - A collection is loaded whole and kept in memory. Split it by part, or page on the server with Klyroo.Table.
-- There is no conflict resolution: the last write that the server accepts wins. Check a version in your API and throw on 409 to refuse a stale one.
+- By default, the last write that the server accepts wins. A conflict is seen only if your API compares versions: see [Resolve a conflict](guides.md#resolve-a-conflict).
 - There is no right or full outer join, no union, and no recursive query.
 - The storages do not encrypt.
 

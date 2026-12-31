@@ -60,6 +60,24 @@ public class CollectionOptions<T, TKey> where TKey : notnull
     public Func<MutationContext<T, TKey>, CancellationToken, Task>? OnDelete { get; init; }
 
     /// <summary>
+    /// Decides what to do when the server refuses a write because somebody else changed the row: the handler threw <see cref="MutationContext{T,TKey}.Conflict"/>,
+    /// or an <see cref="HttpRequestException"/> with the status 409 or 412. The rows are loaded again first, unless the handler gave them. Without it, such an answer is a
+    /// refusal like another: the write is rolled back, and <see cref="LiveDb.TransactionFailed"/> says it.
+    /// </summary>
+    /// <remarks>
+    /// The function is called outside the lock, once per row in conflict, and again if the server refuses the result. Nothing is lost when it throws: the
+    /// conflict then waits as with <see cref="LiveConflict{T,TKey}.DeferToUser"/>.
+    /// </remarks>
+    public Func<LiveConflict<T, TKey>, CancellationToken, Task<ConflictResolution<T>>>? OnConflict { get; init; }
+
+    /// <summary>
+    /// The version of a row as the server gave it: an ETag, a <c>rowversion</c>, a number. A handler sends the one of <see cref="LiveMutation{T,TKey}.VersionTag"/> in
+    /// <c>If-Match</c>, so that the server can refuse a change made on an old row. With it, a write waits until the rows are loaded after the write of the same
+    /// row before it, whose version it needs.
+    /// </summary>
+    public Func<T, string?>? VersionTag { get; init; }
+
+    /// <summary>
     /// Keeps the rows, and the writes that wait for the server, in <see cref="LiveDbOptions.Storage"/>. Give the source-generated type information of the row:
     /// <c>AppJsonContext.Default.Todo</c>. Without a storage it does nothing.
     /// </summary>

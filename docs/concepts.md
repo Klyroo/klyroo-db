@@ -49,6 +49,8 @@ Insert/Update/Delete      visible in every view, before the method returns
       |
       +-- refused ------> undone, TransactionFailed, and the later writes of the row computed again without it
       |
+      +-- in conflict --> merged, forced or given up by OnConflict, or kept until the user decides
+      |
       v
    accepted
       |
@@ -63,6 +65,8 @@ If the rows cannot be loaded after an accepted write, the optimistic row becomes
 **Writes of the same row are sent in order**; the others are sent at the same time. With a storage, all are sent in order, because one can need the row that another inserted.
 
 **A refusal does not take the others with it.** You rename a task, then mark it done, and the name is refused. The second write was computed on the refused name: it is computed again, on the row without it, then sent. This is why the lambda of `Update` can run twice and must be pure. Only a write whose row was never created is given up, with a `DependentTransactionException`.
+
+**A conflict is not a refusal.** The server says that somebody else changed the row, so the edit of the user is still right, on another row. With `OnConflict`, the app receives the row the user started from, theirs, and the one of the server. A decision puts the write on top of the server row, and the later writes are computed again on the result. The write that is sent carries the version of a row the app has seen: a new change on the server is a new conflict, never a silent loss. There is one exception, by design: a delete made after an edit of the same row takes the version the edit led to.
 
 **Two open transactions on the same row** are layered in the order of their last write. The one on top shows its whole row, not only the fields it changed.
 
@@ -87,6 +91,7 @@ A `LiveDb` holds what one user may see. `AddKlyrooDB` registers it as scoped, wh
 | Grouping writes | An ambient transaction in `mutate(() => ...)` | A transaction passed as a parameter, which also works across `await` |
 | After a write | The handler must refetch or write back, or the row reverts | Automatic; `Confirm` is an optimization |
 | Failure of an earlier write | Later snapshots of the row stay as they were | Later writes are computed again without it |
+| A row changed by somebody else | Left to the handler | `OnConflict`, with a merge or a choice of the user that survives a restart |
 | Offline writes | A separate package with named functions | The same handlers, with a storage set |
 | Threads | One | Any |
 | Load only what a query needs | On demand, from the predicates of the query | Not available: one collection per part, with `GetOrAddCollection` |

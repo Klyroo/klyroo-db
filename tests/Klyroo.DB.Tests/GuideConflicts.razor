@@ -1,0 +1,26 @@
+@* The component of "Resolve a conflict" in docs/guides.md. *@
+@using Microsoft.AspNetCore.Components.Web
+@inherits LiveComponentBase
+
+@foreach (var conflict in Notes.Conflicts)
+{
+    <p>
+        You wrote "@conflict.Local?.Text", and somebody else "@conflict.Server?.Text".
+        <button @onclick="() => conflict.Resolve(conflict.ForceLocal())">Keep mine</button>
+        <button @onclick="() => conflict.Resolve(conflict.AcceptServer())">Keep theirs</button>
+    </p>
+}
+
+@code {
+    [Parameter, EditorRequired] public LiveCollection<GuideTests.Memo, Guid> Notes { get; set; } = default!;
+
+    protected override void OnInitialized() => Notes.Db.PendingTransactionsChanged += OnPendingChanged;
+
+    private void OnPendingChanged(object? sender, EventArgs e) => _ = InvokeAsync(StateHasChanged);
+
+    protected override void Dispose(bool disposing)
+    {
+        Notes.Db.PendingTransactionsChanged -= OnPendingChanged;
+        base.Dispose(disposing);
+    }
+}

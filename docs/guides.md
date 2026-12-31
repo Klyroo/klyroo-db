@@ -173,7 +173,98 @@ private void OnFailed(object? sender, LiveTransaction transaction) =>
 
 `AddKlyrooDB` also writes each failure to the log. To wait for the answer in one place, before you leave a page for example, `await db.Todos.Insert(todo).Persisted`: it throws the error of the handler.
 
-`transaction.State` is a `TransactionState`: `Open`, `Pending`, then `Completed`, `Failed` or `RolledBack`. `db.Todos.IsPending(id)` says whether a row still waits for the server, and `db.PendingTransactions` lists what waits.
+`transaction.State` is a `TransactionState`: `Open`, `Pending`, then `Completed`, `Failed` or `RolledBack`; and `Conflicted` while it waits for the user, see [Resolve a conflict](#resolve-a-conflict). `db.Todos.IsPending(id)` says whether a row still waits for the server, and `db.PendingTransactions` lists what waits.
+
+## Resolve a conflict
+
+The user edits a row offline, and somebody else changes it meanwhile. By default the last write that the server accepts wins. To see the conflict instead, the server must compare versions: the write says which one it was made on, and the server answers 412 (or 409) when it has another.
+
+```csharp
+public sealed record Memo(Guid Id, string Title, string Text, string Version);
+
+// in the options of the collection
+VersionTag = n => n.Version,
+OnUpdate = async (m, ct) =>
+{
+    foreach (var mutation in m.Mutations)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"api/memos/{mutation.Key}");
+        request.Content = JsonContent.Create(mutation.Modified!, AppJson.Default.Memo);
+        request.Headers.IfMatch.Add(new($"\"{mutation.VersionTag}\""));
+        request.Headers.Add("Idempotency-Key", $"{m.Transaction.Id}/{mutation.Key}");
+        using var answer = await http.SendAsync(request, ct);
+        answer.EnsureSuccessStatusCode();   // 412: OnConflict decides
+        m.Confirm((await answer.Content.ReadFromJsonAsync(AppJson.Default.Memo, ct))!);
+    }
+},
+OnConflict = MergeOrAsk,
+```
+
+`OnConflict` receives the three rows, `Base`, `Local` and `Server`, and returns what to do. Here, the changes of two different fields are merged, and the user decides for the rest:
+
+```csharp
+private static Task<ConflictResolution<Memo>> MergeOrAsk(LiveConflict<Memo, Guid> conflict, CancellationToken cancellationToken)
+{
+    if (conflict is not { Kind: MutationKind.Update, IsDeletedOnServer: false })
+        return Task.FromResult(conflict.DeferToUser());
+    var (before, mine, theirs) = (conflict.Base!, conflict.Local!, conflict.Server!);
+    // Both changed the same field: only the user can choose.
+    if (BothChanged(m => m.Title) || BothChanged(m => m.Text))
+        return Task.FromResult(conflict.DeferToUser());
+    // The row of the server, with the fields that the user changed.
+    return Task.FromResult(conflict.Merge(theirs with
+    {
+        Title = mine.Title == before.Title ? theirs.Title : mine.Title,
+        Text = mine.Text == before.Text ? theirs.Text : mine.Text,
+    }));
+
+    bool BothChanged(Func<Memo, string> field) => field(mine) != field(before) && field(theirs) != field(before);
+}
+```
+
+| Decision | The write |
+| :--- | :--- |
+| `conflict.AcceptServer()` | Is given up |
+| `conflict.ForceLocal()` | Is sent again as it is, on the version of the server |
+| `conflict.Merge(row)` | Is sent again with this row. Start from `conflict.Server`, to have its version |
+| `conflict.DeferToUser()` | Waits for the user, across restarts when the collection is stored |
+
+A write that waits is `TransactionState.Conflicted`. The user still sees the row as they left it, the later writes of that row wait with it, and the others leave. `Conflicts` lists them, and `db.PendingTransactionsChanged` says when to read it again:
+
+```razor
+@inherits LiveComponentBase
+
+@foreach (var conflict in Notes.Conflicts)
+{
+    <p>
+        You wrote "@conflict.Local?.Text", and somebody else "@conflict.Server?.Text".
+        <button @onclick="() => conflict.Resolve(conflict.ForceLocal())">Keep mine</button>
+        <button @onclick="() => conflict.Resolve(conflict.AcceptServer())">Keep theirs</button>
+    </p>
+}
+
+@code {
+    [Parameter, EditorRequired] public LiveCollection<Memo, Guid> Notes { get; set; } = default!;
+
+    protected override void OnInitialized() => Notes.Db.PendingTransactionsChanged += OnPendingChanged;
+
+    private void OnPendingChanged(object? sender, EventArgs e) => _ = InvokeAsync(StateHasChanged);
+
+    protected override void Dispose(bool disposing)
+    {
+        Notes.Db.PendingTransactionsChanged -= OnPendingChanged;
+        base.Dispose(disposing);
+    }
+}
+```
+
+What to know:
+
+- Without `OnConflict`, a 409 or a 412 stays a refusal: the write is undone, and `TransactionFailed` says it.
+- Set `VersionTag` even if the version travels in the row and not in `If-Match`: it gives the version of an accepted write to the next write of the row.
+- Confirm a write with the row of the answer, as above. Without it, a write restored after a restart can be in conflict with the one before it, and `OnConflict` is asked.
+- `throw m.Conflict(row)` gives the row of the server when its answer contains it, and saves a request.
+- On the server, look for the `Idempotency-Key` **before** the version, and record it only for a write you accept. Otherwise a write whose answer was lost is in conflict with itself when it is sent again.
 
 ## Avoid the request after a write
 
@@ -290,7 +381,7 @@ What you get:
 
 - At startup, the views show the rows of the last run at once, then the ones of the server.
 - A write is first stored, then sent. Without a network it waits, is retried after a growing delay or on `Resume`, and survives a restart. Stored writes leave one by one, in the order they were made.
-- An error that is not a matter of connection is a refusal: the write is rolled back and the next one leaves. `LiveDbOptions.ShouldRetry` decides, and [`IsTransient`](platforms.md#what-is-retried) is the default.
+- An error that is not a matter of connection is a refusal: the write is rolled back and the next one leaves. To keep an edit that somebody else's change made obsolete, see [Resolve a conflict](#resolve-a-conflict). `LiveDbOptions.ShouldRetry` decides, and [`IsTransient`](platforms.md#what-is-retried) is the default.
 
 What the server must do: **accept the same write twice**. A connection can be cut after the server has stored a write and before the app knows. Make handlers idempotent (a `PUT` by id), or send the id of the transaction, which stays the same:
 
