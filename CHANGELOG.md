@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- A refresh that fails, and a write whose rows cannot be loaded again, end after `LiveView.Error` holds the error. They could end just before it.
+
 ## [0.2.0-preview.1]
 
 ### Added
