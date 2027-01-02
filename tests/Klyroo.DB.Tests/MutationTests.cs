@@ -254,6 +254,29 @@ public class MutationTests
     }
 
     [Fact]
+    public async Task A_view_has_the_error_before_the_refresh_that_failed_ends()
+    {
+        var server = new FakeServer(new Todo(1, "a"));
+        var todos = _db.AddCollection(server.Collection());
+        using var view = todos.Observe();
+        await view.WhenReadyAsync(Wait.Token).Soon();
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Before = async _ => { await start.Task; throw new HttpRequestException("down"); };
+        var refresh = todos.RefreshAsync(Wait.Token);
+        bool? endedFirst = null;
+        view.Changed += (_, _) =>
+        {
+            // Time for the task to end, if it was told to before the view.
+            if (view.Error is not null)
+                endedFirst ??= ((IAsyncResult)refresh).AsyncWaitHandle.WaitOne(200);
+        };
+        start.SetResult();
+        await Assert.ThrowsAsync<HttpRequestException>(() => refresh.Soon());
+        Assert.IsType<HttpRequestException>(view.Error);
+        Assert.False(endedFirst);
+    }
+
+    [Fact]
     public async Task Writes_of_a_row_in_a_transaction_are_merged()
     {
         var todos = _db.AddCollection(new CollectionOptions<Todo, int>("todos", t => t.Id));

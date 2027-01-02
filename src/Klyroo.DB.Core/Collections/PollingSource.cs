@@ -48,12 +48,14 @@ internal sealed class PollingSource<T, TKey>(TimeSpan? interval, int retries, Fu
             }
             catch (Exception error)
             {
+                // The collection first: who waits for the refresh, or for the write that asked for it, reads the error as soon as it ends.
+                if (!cancellationToken.IsCancellationRequested)
+                    sync.Fail(error);
                 // Observed here: nobody may be waiting for a refresh that Resume asked for.
                 waiting?.TrySetException(error);
                 _ = waiting?.Task.Exception;
                 if (cancellationToken.IsCancellationRequested)
                     return;
-                sync.Fail(error);
             }
             await wake.WaitAsync(interval ?? Timeout.InfiniteTimeSpan, sync.TimeProvider, cancellationToken).ConfigureAwait(false);
         }
