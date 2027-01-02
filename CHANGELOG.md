@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0-preview.1]
+
 ### Added
 
 - Versions of stored rows: `CollectionOptions.SchemaVersion`, `MigrateRow` for the rows and the waiting writes of an earlier release of the app, and `SchemaMismatchPolicy` (`StoredSchemaMismatchPolicy`) for those that cannot be read. `StoredRow` and `StoredMutation` have a `Version`.
